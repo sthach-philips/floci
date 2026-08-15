@@ -14,6 +14,7 @@ import io.github.hectorvent.floci.core.common.docker.ContainerStorageHelper;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerInstance;
 import io.github.hectorvent.floci.services.amazonmq.model.MqUser;
+import io.github.hectorvent.floci.services.amazonmq.tls.AmazonMqCertificateManager;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -42,8 +43,10 @@ public class RabbitMqClusterManager {
 
     private static final Logger LOG = Logger.getLogger(RabbitMqClusterManager.class);
     private static final int AMQP_PORT = 5672;
+    private static final int AMQPS_PORT = 5671;
     private static final int MGMT_PORT = 15672;
     private static final int NODE_COUNT = 3;
+    private static final String SSL_CONTAINER_DIR = "/etc/rabbitmq/ssl";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -51,6 +54,7 @@ public class RabbitMqClusterManager {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final AmazonMqCertificateManager certManager;
     // brokerId -> list of node container IDs, populated by startCluster and adoptCluster
     private final Map<String, List<String>> runningContainerIds = new ConcurrentHashMap<>();
 
@@ -60,13 +64,15 @@ public class RabbitMqClusterManager {
                                   ContainerLogStreamer logStreamer,
                                   ContainerDetector containerDetector,
                                   EmulatorConfig config,
-                                  RegionResolver regionResolver) {
+                                  RegionResolver regionResolver,
+                                  AmazonMqCertificateManager certManager) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.containerDetector = containerDetector;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.certManager = certManager;
     }
 
     public void startCluster(Broker broker) {
@@ -77,6 +83,14 @@ public class RabbitMqClusterManager {
         broker.setErlangCookie(erlangCookie);
 
         LOG.infov("Starting RabbitMQ cluster for broker {0} using image {1}", brokerId, image);
+
+        // Generate TLS cert before starting containers so it's ready to bind-mount.
+        boolean tlsEnabled = config.services().amazonmq().tlsEnabled();
+        String certHostDir = null;
+        if (tlsEnabled) {
+            certManager.generateBrokerCertificate(broker);
+            certHostDir = certManager.getCertDir(brokerId).toAbsolutePath().toString();
+        }
 
         String networkId = lifecycleManager.createNetwork(networkName);
         broker.setClusterNetworkId(networkId);
@@ -111,10 +125,24 @@ public class RabbitMqClusterManager {
                 specBuilder.withEnv("RABBITMQ_DEFAULT_PASS", admin.getPassword());
             }
 
+            if (tlsEnabled && certHostDir != null) {
+                specBuilder
+                        .withBind(certHostDir, SSL_CONTAINER_DIR)
+                        .withEnv("RABBITMQ_SSL_CERTFILE", SSL_CONTAINER_DIR + "/cert.pem")
+                        .withEnv("RABBITMQ_SSL_KEYFILE", SSL_CONTAINER_DIR + "/key.pem")
+                        .withEnv("RABBITMQ_SSL_CACERTFILE", SSL_CONTAINER_DIR + "/cert.pem");
+            }
+
             if (!containerDetector.isRunningInContainer()) {
                 specBuilder.withDynamicPort(AMQP_PORT).withDynamicPort(MGMT_PORT);
+                if (tlsEnabled) {
+                    specBuilder.withDynamicPort(AMQPS_PORT);
+                }
             } else {
                 specBuilder.withExposedPort(AMQP_PORT).withExposedPort(MGMT_PORT);
+                if (tlsEnabled) {
+                    specBuilder.withExposedPort(AMQPS_PORT);
+                }
             }
 
             // ponytail: fallbackId uses node index so each node gets its own volume
@@ -227,7 +255,10 @@ public class RabbitMqClusterManager {
                 return false;
             }
             String containerId = existing.get().getId();
-            ContainerInfo info = lifecycleManager.adopt(containerId, List.of(AMQP_PORT, MGMT_PORT));
+            List<Integer> adoptPorts = config.services().amazonmq().tlsEnabled()
+                    ? List.of(AMQP_PORT, AMQPS_PORT, MGMT_PORT)
+                    : List.of(AMQP_PORT, MGMT_PORT);
+            ContainerInfo info = lifecycleManager.adopt(containerId, adoptPorts);
             adoptedIds.add(info.containerId());
 
             EndpointInfo amqp = info.getEndpoint(AMQP_PORT);
@@ -293,16 +324,16 @@ public class RabbitMqClusterManager {
     }
 
     public void removeClusterStorage(Broker broker) {
-        List<String> ids = broker.getVolumeIds();
-        if (ids == null) {
-            return;
-        }
         String brokerId = broker.getBrokerId();
-        for (int i = 0; i < ids.size(); i++) {
-            String volumeId = ids.get(i);
-            String fallback = brokerId + "-" + (i + 1);
-            ContainerStorageHelper.removeStorage(config, lifecycleManager, "amazonmq", volumeId, fallback);
+        List<String> ids = broker.getVolumeIds();
+        if (ids != null) {
+            for (int i = 0; i < ids.size(); i++) {
+                String volumeId = ids.get(i);
+                String fallback = brokerId + "-" + (i + 1);
+                ContainerStorageHelper.removeStorage(config, lifecycleManager, "amazonmq", volumeId, fallback);
+            }
         }
+        certManager.cleanupBrokerCerts(brokerId);
     }
 
     public boolean isClusterReady(Broker broker) {

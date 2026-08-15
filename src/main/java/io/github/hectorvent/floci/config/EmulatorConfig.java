@@ -826,6 +826,10 @@ public interface EmulatorConfig {
 
         @WithDefault("60")
         int metricsIntervalSeconds();
+
+        /** Enable AMQPS (port 5671) with auto-generated TLS certs for cluster brokers. */
+        @WithDefault("true")
+        boolean tlsEnabled();
     }
 
     interface KinesisAnalyticsServiceConfig {

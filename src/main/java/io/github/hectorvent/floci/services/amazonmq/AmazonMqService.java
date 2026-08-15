@@ -201,6 +201,9 @@ public class AmazonMqService {
                 clusterManager.startCluster(broker);
                 haProxyManager.startProxy(broker);
                 toxiproxyManager.startProxy(broker);
+                if (config.services().amazonmq().tlsEnabled()) {
+                    addAmqpsEndpoints(broker);
+                }
                 broker.setBrokerState(BrokerState.RUNNING);
             } catch (RuntimeException e) {
                 broker.setBrokerState(BrokerState.CREATION_FAILED);
@@ -309,6 +312,29 @@ public class AmazonMqService {
                 List.of("amqp://localhost:5672"),
                 "localhost");
         broker.setBrokerInstances(new ArrayList<>(List.of(instance)));
+    }
+
+    /**
+     * Appends amqps:// URLs to each BrokerInstance by resolving the Toxiproxy AMQPS endpoint.
+     * The CA cert clients need to trust lives in the cert dir returned by AmazonMqCertificateManager.
+     */
+    private void addAmqpsEndpoints(Broker broker) {
+        try {
+            var amqpsEndpoint = toxiproxyManager.getAmqpsEndpoint(broker);
+            List<BrokerInstance> instances = broker.getBrokerInstances();
+            if (instances == null || instances.isEmpty()) {
+                return;
+            }
+            // All nodes share the same Toxiproxy edge; append amqps URL to each instance.
+            for (BrokerInstance instance : instances) {
+                List<String> endpoints = new ArrayList<>(instance.getEndpoints());
+                endpoints.add("amqps://" + amqpsEndpoint.host() + ":" + amqpsEndpoint.port());
+                instance.setEndpoints(endpoints);
+            }
+        } catch (Exception e) {
+            LOG.warnv("Failed to resolve AMQPS endpoint for broker {0}: {1}",
+                    broker.getBrokerId(), e.getMessage());
+        }
     }
 
     private void startReadinessPoller() {

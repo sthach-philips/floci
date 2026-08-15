@@ -29,6 +29,7 @@ public class HaProxyManager {
     private static final Logger LOG = Logger.getLogger(HaProxyManager.class);
     private static final String HAPROXY_IMAGE = "haproxy:lts-alpine";
     private static final int AMQP_PORT = 5672;
+    private static final int AMQPS_PORT = 5671;
     private static final int MGMT_PORT = 15672;
 
     private final ContainerBuilder containerBuilder;
@@ -75,9 +76,9 @@ public class HaProxyManager {
                 .withLogRotation();
 
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(AMQP_PORT).withDynamicPort(MGMT_PORT);
+            specBuilder.withDynamicPort(AMQP_PORT).withDynamicPort(AMQPS_PORT).withDynamicPort(MGMT_PORT);
         } else {
-            specBuilder.withExposedPort(AMQP_PORT).withExposedPort(MGMT_PORT);
+            specBuilder.withExposedPort(AMQP_PORT).withExposedPort(AMQPS_PORT).withExposedPort(MGMT_PORT);
         }
 
         ContainerSpec spec = specBuilder.build();
@@ -121,6 +122,10 @@ public class HaProxyManager {
                 "floci-haproxy-" + brokerId + ".cfg");
     }
 
+    public EndpointInfo getAmqpsEndpoint(Broker broker) {
+        return lifecycleManager.resolveEndpoint(broker.getHaproxyContainerId(), AMQPS_PORT);
+    }
+
     public void drainNode(Broker broker, int nodeIndex) {
         String cmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state drain' | nc 127.0.0.1 9999";
         lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
@@ -131,7 +136,7 @@ public class HaProxyManager {
         lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
     }
 
-    private static String generateConfig(Broker broker) {
+    static String generateConfig(Broker broker) {
         String id = broker.getBrokerId();
         return "global\n"
                 + "    log stdout format raw local0\n"
@@ -155,6 +160,17 @@ public class HaProxyManager {
                 + "    server node1 rabbit-" + id + "-1:5672 check inter 2s fall 3 rise 2\n"
                 + "    server node2 rabbit-" + id + "-2:5672 check inter 2s fall 3 rise 2\n"
                 + "    server node3 rabbit-" + id + "-3:5672 check inter 2s fall 3 rise 2\n"
+                + "\n"
+                + "frontend amqps_frontend\n"
+                + "    bind *:5671\n"
+                + "    default_backend amqps_nodes\n"
+                + "\n"
+                + "backend amqps_nodes\n"
+                + "    balance roundrobin\n"
+                + "    option tcp-check\n"
+                + "    server node1 rabbit-" + id + "-1:5671 check inter 2s fall 3 rise 2\n"
+                + "    server node2 rabbit-" + id + "-2:5671 check inter 2s fall 3 rise 2\n"
+                + "    server node3 rabbit-" + id + "-3:5671 check inter 2s fall 3 rise 2\n"
                 + "\n"
                 + "frontend mgmt_frontend\n"
                 + "    bind *:15672\n"

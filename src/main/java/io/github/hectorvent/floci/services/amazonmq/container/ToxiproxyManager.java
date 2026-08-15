@@ -24,6 +24,7 @@ public class ToxiproxyManager {
     static final String TOXIPROXY_IMAGE = "ghcr.io/shopify/toxiproxy:latest";
     static final int ADMIN_PORT = 8474;
     static final int EDGE_AMQP_PORT = 5672;
+    static final int EDGE_AMQPS_PORT = 5671;
     static final int NODE_BASE_PORT = 16001;
 
     private final ContainerBuilder containerBuilder;
@@ -57,18 +58,25 @@ public class ToxiproxyManager {
                 .withNetworkMode(network)
                 .withLogRotation();
 
+        boolean tlsEnabled = config.services().amazonmq().tlsEnabled();
         if (!containerDetector.isRunningInContainer()) {
             spec.withDynamicPort(EDGE_AMQP_PORT)
                 .withDynamicPort(ADMIN_PORT)
                 .withDynamicPort(NODE_BASE_PORT)
                 .withDynamicPort(NODE_BASE_PORT + 1)
                 .withDynamicPort(NODE_BASE_PORT + 2);
+            if (tlsEnabled) {
+                spec.withDynamicPort(EDGE_AMQPS_PORT);
+            }
         } else {
             spec.withExposedPort(EDGE_AMQP_PORT)
                 .withExposedPort(ADMIN_PORT)
                 .withExposedPort(NODE_BASE_PORT)
                 .withExposedPort(NODE_BASE_PORT + 1)
                 .withExposedPort(NODE_BASE_PORT + 2);
+            if (tlsEnabled) {
+                spec.withExposedPort(EDGE_AMQPS_PORT);
+            }
         }
 
         ContainerInfo info = lifecycleManager.createAndStart(spec.build());
@@ -82,6 +90,10 @@ public class ToxiproxyManager {
 
         createToxiproxyProxy(adminUrl, "edge-amqp",
                 "0.0.0.0:" + EDGE_AMQP_PORT, "haproxy-" + brokerId + ":" + EDGE_AMQP_PORT);
+        if (tlsEnabled) {
+            createToxiproxyProxy(adminUrl, "edge-amqps",
+                    "0.0.0.0:" + EDGE_AMQPS_PORT, "haproxy-" + brokerId + ":" + EDGE_AMQPS_PORT);
+        }
         createToxiproxyProxy(adminUrl, "node1-amqp",
                 "0.0.0.0:" + NODE_BASE_PORT, "rabbit-" + brokerId + "-1:" + EDGE_AMQP_PORT);
         createToxiproxyProxy(adminUrl, "node2-amqp",
@@ -101,6 +113,10 @@ public class ToxiproxyManager {
 
     public EndpointInfo getAdminEndpoint(Broker broker) {
         return lifecycleManager.resolveEndpoint(broker.getToxiproxyContainerId(), ADMIN_PORT);
+    }
+
+    public EndpointInfo getAmqpsEndpoint(Broker broker) {
+        return lifecycleManager.resolveEndpoint(broker.getToxiproxyContainerId(), EDGE_AMQPS_PORT);
     }
 
     private void createToxiproxyProxy(String adminUrl, String name, String listen, String upstream) {
