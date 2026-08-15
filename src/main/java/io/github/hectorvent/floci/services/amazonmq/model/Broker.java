@@ -77,6 +77,17 @@ public class Broker {
     // removeBrokerStorage can locate the named volume after a restart).
     private String volumeId;
 
+    // Cluster support -- multi-node state. Null/empty for SINGLE_INSTANCE brokers.
+    private List<String> containerIds;
+    private List<String> volumeIds;
+    private String clusterNetworkId;
+    private String haproxyContainerId;
+    private String toxiproxyContainerId;
+    private String erlangCookie;
+
+    @JsonProperty("pendingEngineVersion")
+    private String pendingEngineVersion;
+
     public Broker() {}
 
     public Broker(String brokerId, String brokerArn, String brokerName,
@@ -143,4 +154,25 @@ public class Broker {
 
     public String getVolumeId() { return volumeId; }
     public void setVolumeId(String volumeId) { this.volumeId = volumeId; }
+
+    public List<String> getContainerIds() { return containerIds; }
+    public void setContainerIds(List<String> containerIds) { this.containerIds = containerIds; }
+
+    public List<String> getVolumeIds() { return volumeIds; }
+    public void setVolumeIds(List<String> volumeIds) { this.volumeIds = volumeIds; }
+
+    public String getClusterNetworkId() { return clusterNetworkId; }
+    public void setClusterNetworkId(String clusterNetworkId) { this.clusterNetworkId = clusterNetworkId; }
+
+    public String getHaproxyContainerId() { return haproxyContainerId; }
+    public void setHaproxyContainerId(String haproxyContainerId) { this.haproxyContainerId = haproxyContainerId; }
+
+    public String getToxiproxyContainerId() { return toxiproxyContainerId; }
+    public void setToxiproxyContainerId(String toxiproxyContainerId) { this.toxiproxyContainerId = toxiproxyContainerId; }
+
+    public String getErlangCookie() { return erlangCookie; }
+    public void setErlangCookie(String erlangCookie) { this.erlangCookie = erlangCookie; }
+
+    public String getPendingEngineVersion() { return pendingEngineVersion; }
+    public void setPendingEngineVersion(String pendingEngineVersion) { this.pendingEngineVersion = pendingEngineVersion; }
 }
