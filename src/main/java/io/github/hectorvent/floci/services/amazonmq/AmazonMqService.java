@@ -77,7 +77,54 @@ public class AmazonMqService {
 
     @PostConstruct
     public void init() {
+        if (!config.services().amazonmq().mock()) {
+            adoptClusterBrokers();
+        }
         startReadinessPoller();
+    }
+
+    /**
+     * On restart, re-adopt cluster broker containers (they may still be running).
+     * If any node is missing, marks the broker CRITICAL_ACTION_REQUIRED and persists.
+     * Toxiproxy proxies don't survive restarts, so they are always recreated.
+     */
+    private void adoptClusterBrokers() {
+        for (Broker broker : allBrokers()) {
+            if (!DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
+                continue;
+            }
+            BrokerState state = broker.getBrokerState();
+            if (state == BrokerState.DELETION_IN_PROGRESS || state == BrokerState.CREATION_FAILED) {
+                continue;
+            }
+            String brokerId = broker.getBrokerId();
+            LOG.infov("Adopting cluster broker {0} ({1}) on restart", broker.getBrokerName(), brokerId);
+            try {
+                boolean adopted = clusterManager.adoptCluster(broker);
+                if (!adopted) {
+                    LOG.warnv("Cluster broker {0} ({1}) containers missing -- marking CRITICAL_ACTION_REQUIRED",
+                            broker.getBrokerName(), brokerId);
+                    broker.setBrokerState(BrokerState.CRITICAL_ACTION_REQUIRED);
+                    putBroker(broker);
+                    continue;
+                }
+                // Recreate Toxiproxy proxies -- their config doesn't persist across restarts.
+                try {
+                    toxiproxyManager.stopProxy(broker);
+                } catch (Exception ignored) {
+                    // stale container ID is harmless; stopProxy already handles NotFoundException
+                }
+                toxiproxyManager.startProxy(broker);
+                putBroker(broker);
+                LOG.infov("Cluster broker {0} ({1}) re-adopted and proxies recreated",
+                        broker.getBrokerName(), brokerId);
+            } catch (Exception e) {
+                LOG.warnv("Failed to adopt cluster broker {0} ({1}): {2}",
+                        broker.getBrokerName(), brokerId, e.getMessage());
+                broker.setBrokerState(BrokerState.CRITICAL_ACTION_REQUIRED);
+                putBroker(broker);
+            }
+        }
     }
 
     @PreDestroy
@@ -271,9 +318,19 @@ public class AmazonMqService {
                     return;
                 }
                 for (Broker broker : allBrokers()) {
-                    if (broker.getBrokerState() == BrokerState.CREATION_IN_PROGRESS
+                    BrokerState state = broker.getBrokerState();
+                    if (state == BrokerState.CREATION_IN_PROGRESS
+                            && !DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())
                             && rabbitMqManager.isReady(broker)) {
                         LOG.infov("Amazon MQ broker {0} is now RUNNING", broker.getBrokerName());
+                        broker.setBrokerState(BrokerState.RUNNING);
+                        putBroker(broker);
+                    } else if (state == BrokerState.REBOOT_IN_PROGRESS
+                            && DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())
+                            && clusterManager.isClusterReady(broker)) {
+                        // Rolling restart completed async; confirm all nodes healthy.
+                        LOG.infov("Cluster broker {0} nodes all healthy, transitioning to RUNNING",
+                                broker.getBrokerName());
                         broker.setBrokerState(BrokerState.RUNNING);
                         putBroker(broker);
                     }

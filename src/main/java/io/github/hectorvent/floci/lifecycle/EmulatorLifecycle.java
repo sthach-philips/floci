@@ -10,6 +10,7 @@ import io.github.hectorvent.floci.lifecycle.inithook.InitializationHooksRunner;
 import io.github.hectorvent.floci.services.ec2.Ec2MetadataServer;
 import io.github.hectorvent.floci.services.ecr.registry.EcrRegistryManager;
 import io.github.hectorvent.floci.services.floci.ui.FlociUiManager;
+import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqManager;
 import io.github.hectorvent.floci.services.kinesisanalytics.container.FlinkContainerManager;
 import io.github.hectorvent.floci.services.elasticache.container.ElastiCacheContainerManager;
@@ -76,6 +77,7 @@ public class EmulatorLifecycle {
     private final NeptuneContainerManager neptuneContainerManager;
     private final NeptuneProxyManager neptuneProxyManager;
     private final RabbitMqManager rabbitMqManager;
+    private final RabbitMqClusterManager rabbitMqClusterManager;
     private final FlinkContainerManager flinkContainerManager;
     private final RdsService rdsService;
     private final ElbV2Service elbV2Service;
@@ -106,6 +108,7 @@ public class EmulatorLifecycle {
                              NeptuneContainerManager neptuneContainerManager,
                              NeptuneProxyManager neptuneProxyManager,
                              RabbitMqManager rabbitMqManager,
+                             RabbitMqClusterManager rabbitMqClusterManager,
                              FlinkContainerManager flinkContainerManager,
                              RdsService rdsService,
                              ElbV2Service elbV2Service,
@@ -135,6 +138,7 @@ public class EmulatorLifecycle {
         this.neptuneContainerManager = neptuneContainerManager;
         this.neptuneProxyManager = neptuneProxyManager;
         this.rabbitMqManager = rabbitMqManager;
+        this.rabbitMqClusterManager = rabbitMqClusterManager;
         this.flinkContainerManager = flinkContainerManager;
         this.rdsService = rdsService;
         this.elbV2Service = elbV2Service;
@@ -284,6 +288,7 @@ public class EmulatorLifecycle {
         docDbContainerManager.stopAll();
         neptuneContainerManager.stopAll();
         rabbitMqManager.stopAll();
+        rabbitMqClusterManager.stopAll();
         flinkContainerManager.stopAll();
         ecrRegistryManager.shutdown();
         flociUiManager.shutdown();

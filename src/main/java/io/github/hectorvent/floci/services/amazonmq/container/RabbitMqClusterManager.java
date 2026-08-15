@@ -28,7 +28,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Provisions a 3-node RabbitMQ cluster behind an AmazonMQ broker.
@@ -49,6 +51,8 @@ public class RabbitMqClusterManager {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    // brokerId -> list of node container IDs, populated by startCluster and adoptCluster
+    private final Map<String, List<String>> runningContainerIds = new ConcurrentHashMap<>();
 
     @Inject
     public RabbitMqClusterManager(ContainerBuilder containerBuilder,
@@ -145,6 +149,7 @@ public class RabbitMqClusterManager {
 
         broker.setContainerIds(containerIds);
         broker.setVolumeIds(volumeIds);
+        runningContainerIds.put(broker.getBrokerId(), containerIds);
 
         // Wait for node 1 management API before forming the cluster.
         EndpointInfo node1Mgmt = infos.get(0).getEndpoint(MGMT_PORT);
@@ -202,7 +207,74 @@ public class RabbitMqClusterManager {
         LOG.infov("RabbitMQ cluster for broker {0} started with {1} nodes", brokerId, NODE_COUNT);
     }
 
+    /**
+     * Re-adopts a cluster broker's containers after an emulator restart.
+     * Looks up each node by its deterministic name (floci-mq-{brokerId}-{n}),
+     * re-resolves endpoints, and re-attaches log streams.
+     * Returns true if all nodes were found and adopted, false if any were missing.
+     */
+    public boolean adoptCluster(Broker broker) {
+        String brokerId = broker.getBrokerId();
+        List<String> adoptedIds = new ArrayList<>(NODE_COUNT);
+        List<BrokerInstance> instances = new ArrayList<>(NODE_COUNT);
+        String region = regionResolver.getDefaultRegion();
+
+        for (int i = 1; i <= NODE_COUNT; i++) {
+            String name = "floci-mq-" + brokerId + "-" + i;
+            var existing = lifecycleManager.findByName(name);
+            if (existing.isEmpty()) {
+                LOG.warnv("Cluster node {0} not found during adoption of broker {1}", name, brokerId);
+                return false;
+            }
+            String containerId = existing.get().getId();
+            ContainerInfo info = lifecycleManager.adopt(containerId, List.of(AMQP_PORT, MGMT_PORT));
+            adoptedIds.add(info.containerId());
+
+            EndpointInfo amqp = info.getEndpoint(AMQP_PORT);
+            EndpointInfo mgmt = info.getEndpoint(MGMT_PORT);
+            instances.add(new BrokerInstance(
+                    "http://" + mgmt.host() + ":" + mgmt.port(),
+                    List.of("amqp://" + amqp.host() + ":" + amqp.port()),
+                    amqp.host()));
+
+            String shortId = containerId.length() >= 8 ? containerId.substring(0, 8) : containerId;
+            String logGroup = "/aws/amazonmq/broker/" + brokerId;
+            String logStream = logStreamer.generateLogStreamName(shortId);
+            logStreamer.attach(containerId, logGroup, logStream, region, "amazonmq:" + brokerId + ":node" + i);
+
+            LOG.infov("Adopted cluster node {0} (container {1}) for broker {2}", i, containerId, brokerId);
+        }
+
+        broker.setContainerIds(adoptedIds);
+        broker.setBrokerInstances(instances);
+        runningContainerIds.put(brokerId, adoptedIds);
+        return true;
+    }
+
+    /**
+     * Stops and removes every running cluster container. Wired into
+     * {@code EmulatorLifecycle.onStop()} alongside the other container managers.
+     */
+    public void stopAll() {
+        if (!runningContainerIds.isEmpty()) {
+            LOG.infov("Stopping RabbitMQ cluster containers for {0} broker(s) on shutdown",
+                    runningContainerIds.size());
+        }
+        for (String brokerId : new ArrayList<>(runningContainerIds.keySet())) {
+            List<String> ids = runningContainerIds.remove(brokerId);
+            if (ids == null) {
+                continue;
+            }
+            for (String containerId : ids) {
+                if (containerId != null) {
+                    lifecycleManager.stopAndRemove(containerId, null);
+                }
+            }
+        }
+    }
+
     public void stopCluster(Broker broker) {
+        runningContainerIds.remove(broker.getBrokerId());
         List<String> ids = broker.getContainerIds();
         if (ids != null) {
             for (String containerId : ids) {
@@ -210,10 +282,14 @@ public class RabbitMqClusterManager {
                     lifecycleManager.stopAndRemove(containerId, null);
                 }
             }
+        } else {
+            // Containers may not have IDs if they were never adopted on this run.
+            // Fall back to name-based removal so DeleteBroker still cleans up.
+            for (int i = 1; i <= NODE_COUNT; i++) {
+                lifecycleManager.removeIfExists("floci-mq-" + broker.getBrokerId() + "-" + i);
+            }
         }
-        if (broker.getClusterNetworkId() != null) {
-            lifecycleManager.removeNetwork("floci-mq-" + broker.getBrokerId());
-        }
+        lifecycleManager.removeNetwork("floci-mq-" + broker.getBrokerId());
     }
 
     public void removeClusterStorage(Broker broker) {
