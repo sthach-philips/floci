@@ -127,13 +127,19 @@ public class HaProxyManager {
     }
 
     public void drainNode(Broker broker, int nodeIndex) {
-        String cmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state drain' | nc 127.0.0.1 9999";
-        lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
+        String containerId = broker.getHaproxyContainerId();
+        String amqpCmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state drain' | nc 127.0.0.1 9999";
+        String amqpsCmd = "echo 'set server amqps_nodes/node" + nodeIndex + " state drain' | nc 127.0.0.1 9999";
+        lifecycleManager.execInContainer(containerId, "sh", "-c", amqpCmd);
+        lifecycleManager.execInContainer(containerId, "sh", "-c", amqpsCmd);
     }
 
     public void undrainNode(Broker broker, int nodeIndex) {
-        String cmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state ready' | nc 127.0.0.1 9999";
-        lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
+        String containerId = broker.getHaproxyContainerId();
+        String amqpCmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state ready' | nc 127.0.0.1 9999";
+        String amqpsCmd = "echo 'set server amqps_nodes/node" + nodeIndex + " state ready' | nc 127.0.0.1 9999";
+        lifecycleManager.execInContainer(containerId, "sh", "-c", amqpCmd);
+        lifecycleManager.execInContainer(containerId, "sh", "-c", amqpsCmd);
     }
 
     static String generateConfig(Broker broker) {
