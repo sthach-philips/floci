@@ -6,7 +6,11 @@ import io.github.hectorvent.floci.core.common.RegionResolver;
 import io.github.hectorvent.floci.core.storage.InMemoryStorage;
 import io.github.hectorvent.floci.core.storage.AccountAwareStorageBackend;
 import io.github.hectorvent.floci.core.storage.StorageFactory;
+import io.github.hectorvent.floci.services.amazonmq.container.HaProxyManager;
+import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqManager;
+import io.github.hectorvent.floci.services.amazonmq.container.ToxiproxyManager;
+import io.github.hectorvent.floci.services.amazonmq.RollingRestartOrchestrator;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
 import io.github.hectorvent.floci.services.amazonmq.model.MqUser;
@@ -169,6 +173,94 @@ class AmazonMqServiceTest {
         assertEquals(BrokerState.CREATION_FAILED, failed.getBrokerState());
 
         assertThrows(AwsException.class, () -> realModeService.rebootBroker(failed.getBrokerId()));
+    }
+
+    private CreateBrokerParams clusterParams(String name) {
+        return new CreateBrokerParams(name, "RABBITMQ", null, "CLUSTER_MULTI_AZ",
+                "mq.m5.large", false, false,
+                List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+    }
+
+    @Test
+    void createClusterBrokerInMockMode() {
+        Broker broker = service.createBroker(clusterParams("ha-orders"));
+
+        assertEquals("ha-orders", broker.getBrokerName());
+        assertEquals("RABBITMQ", broker.getEngineType());
+        assertEquals("CLUSTER_MULTI_AZ", broker.getDeploymentMode());
+        assertEquals(BrokerState.RUNNING, broker.getBrokerState());
+        assertFalse(broker.getBrokerInstances().isEmpty());
+    }
+
+    @Test
+    void createClusterBrokerRejectsInvalidEngine() {
+        CreateBrokerParams params = new CreateBrokerParams("ha-active", "ACTIVEMQ", null,
+                "CLUSTER_MULTI_AZ", "mq.m5.large", false, false,
+                List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+        assertThrows(AwsException.class, () -> service.createBroker(params));
+    }
+
+    @Test
+    void rebootClusterBrokerRequiresRunning() {
+        // Put a CLUSTER_MULTI_AZ broker into a non-RUNNING state by creating it via
+        // a real-mode service with a failing manager, then attempt reboot.
+        AmazonMqService realMode = realModeServiceWithFailingClusterManager();
+        assertThrows(AwsException.class,
+                () -> realMode.createBroker(clusterParams("ha-fail")));
+        Broker failed = realMode.listBrokers().get(0);
+        assertEquals(BrokerState.CREATION_FAILED, failed.getBrokerState());
+
+        assertThrows(AwsException.class, () -> realMode.rebootBroker(failed.getBrokerId()));
+    }
+
+    @Test
+    void updateBrokerSetsEngineVersion() {
+        Broker broker = service.createBroker(clusterParams("ha-update"));
+        Broker updated = service.updateBroker(broker.getBrokerId(), "3.12");
+        assertEquals("3.12", updated.getPendingEngineVersion());
+    }
+
+    @Test
+    void updateBrokerRequiresRunning() {
+        AmazonMqService realMode = realModeServiceWithFailingClusterManager();
+        assertThrows(AwsException.class,
+                () -> realMode.createBroker(clusterParams("ha-fail2")));
+        Broker failed = realMode.listBrokers().get(0);
+
+        assertThrows(AwsException.class,
+                () -> realMode.updateBroker(failed.getBrokerId(), "3.12"));
+    }
+
+    @Test
+    void deleteClusterBrokerRemovesFromStorage() {
+        Broker broker = service.createBroker(clusterParams("ha-delete"));
+        service.deleteBroker(broker.getBrokerId());
+        assertThrows(AwsException.class, () -> service.describeBroker(broker.getBrokerId()));
+    }
+
+    private AmazonMqService realModeServiceWithFailingClusterManager() {
+        StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
+        when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(AccountAwareStorageBackend.inMemory("000000000000"));
+
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        var servicesConfig = Mockito.mock(EmulatorConfig.ServicesConfig.class);
+        var mqConfig = Mockito.mock(EmulatorConfig.AmazonMqServiceConfig.class);
+        when(config.services()).thenReturn(servicesConfig);
+        when(servicesConfig.amazonmq()).thenReturn(mqConfig);
+        when(mqConfig.mock()).thenReturn(false);
+        when(config.defaultRegion()).thenReturn("us-east-1");
+
+        RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
+        RabbitMqManager rabbitMqManager = Mockito.mock(RabbitMqManager.class);
+        RabbitMqClusterManager clusterManager = Mockito.mock(RabbitMqClusterManager.class);
+        HaProxyManager haProxyManager = Mockito.mock(HaProxyManager.class);
+        ToxiproxyManager toxiproxyManager = Mockito.mock(ToxiproxyManager.class);
+        RollingRestartOrchestrator restartOrchestrator = Mockito.mock(RollingRestartOrchestrator.class);
+        Mockito.doThrow(new RuntimeException("docker unavailable"))
+                .when(clusterManager).startCluster(Mockito.any());
+        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager,
+                clusterManager, haProxyManager, toxiproxyManager, restartOrchestrator);
     }
 
     private AmazonMqService realModeServiceWithFailingManager() {

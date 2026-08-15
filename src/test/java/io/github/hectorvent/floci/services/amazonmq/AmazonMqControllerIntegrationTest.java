@@ -100,6 +100,70 @@ class AmazonMqControllerIntegrationTest {
             .statusCode(400);
     }
 
+    private String createClusterBroker(String name) {
+        return given()
+            .contentType("application/json")
+            .body("""
+                {"brokerName": "%s", "engineType": "RABBITMQ",
+                 "deploymentMode": "CLUSTER_MULTI_AZ", "hostInstanceType": "mq.m5.large",
+                 "publiclyAccessible": false,
+                 "users": [{"username": "admin", "password": "AdminPass123", "consoleAccess": true}]}
+                """.formatted(name))
+        .when()
+            .post("/v1/brokers")
+        .then()
+            .statusCode(200)
+            .extract().path("brokerId");
+    }
+
+    @Test
+    void createClusterBrokerViaApi() {
+        String brokerId = createClusterBroker("it-cluster");
+
+        given()
+        .when()
+            .get("/v1/brokers/{id}", brokerId)
+        .then()
+            .statusCode(200)
+            .body("deploymentMode", equalTo("CLUSTER_MULTI_AZ"))
+            .body("brokerState", equalTo("RUNNING"))
+            .body("brokerInstances[0].endpoints[0]", startsWith("amqp://"));
+    }
+
+    @Test
+    void updateBrokerEngineVersion() {
+        String brokerId = createClusterBroker("it-cluster-update");
+
+        given()
+            .contentType("application/json")
+            .body("""
+                {"engineVersion": "3.12"}
+                """)
+        .when()
+            .put("/v1/brokers/{id}", brokerId)
+        .then()
+            .statusCode(200);
+
+        given()
+        .when()
+            .get("/v1/brokers/{id}", brokerId)
+        .then()
+            .statusCode(200)
+            .body("pendingEngineVersion", equalTo("3.12"));
+    }
+
+    @Test
+    void rebootClusterBroker() {
+        String brokerId = createClusterBroker("it-cluster-reboot");
+
+        given()
+            .contentType("application/json")
+        .when()
+            .post("/v1/brokers/{id}/reboot", brokerId)
+        .then()
+            .statusCode(200);
+    }
+
     @Test
     void rejectsActiveMqEngine() {
         given()
