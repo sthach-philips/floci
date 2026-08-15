@@ -817,6 +817,15 @@ public interface EmulatorConfig {
 
         @WithDefault("rabbitmq:3-management")
         String defaultImage();
+
+        @WithDefault("5")
+        int drainTimeoutSeconds();
+
+        @WithDefault("true")
+        boolean metricsEnabled();
+
+        @WithDefault("60")
+        int metricsIntervalSeconds();
     }
 
     interface KinesisAnalyticsServiceConfig {

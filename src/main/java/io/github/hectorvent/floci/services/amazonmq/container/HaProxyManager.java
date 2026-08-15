@@ -121,11 +121,22 @@ public class HaProxyManager {
                 "floci-haproxy-" + brokerId + ".cfg");
     }
 
+    public void drainNode(Broker broker, int nodeIndex) {
+        String cmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state drain' | nc 127.0.0.1 9999";
+        lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
+    }
+
+    public void undrainNode(Broker broker, int nodeIndex) {
+        String cmd = "echo 'set server amqp_nodes/node" + nodeIndex + " state ready' | nc 127.0.0.1 9999";
+        lifecycleManager.execInContainer(broker.getHaproxyContainerId(), "sh", "-c", cmd);
+    }
+
     private static String generateConfig(Broker broker) {
         String id = broker.getBrokerId();
         return "global\n"
                 + "    log stdout format raw local0\n"
                 + "    maxconn 4096\n"
+                + "    stats socket ipv4@127.0.0.1:9999 level admin\n"
                 + "\n"
                 + "defaults\n"
                 + "    mode tcp\n"

@@ -1,7 +1,9 @@
 package io.github.hectorvent.floci.services.amazonmq;
 
+import io.github.hectorvent.floci.config.EmulatorConfig;
 import io.github.hectorvent.floci.core.common.docker.ContainerLifecycleManager;
 import io.github.hectorvent.floci.core.common.docker.ContainerLifecycleManager.ExecResult;
+import io.github.hectorvent.floci.services.amazonmq.container.HaProxyManager;
 import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
@@ -34,12 +36,18 @@ public class RollingRestartOrchestrator {
 
     private final ContainerLifecycleManager lifecycleManager;
     private final RabbitMqClusterManager clusterManager;
+    private final HaProxyManager haProxyManager;
+    private final EmulatorConfig config;
 
     @Inject
     public RollingRestartOrchestrator(ContainerLifecycleManager lifecycleManager,
-                                      RabbitMqClusterManager clusterManager) {
+                                      RabbitMqClusterManager clusterManager,
+                                      HaProxyManager haProxyManager,
+                                      EmulatorConfig config) {
         this.lifecycleManager = lifecycleManager;
         this.clusterManager = clusterManager;
+        this.haProxyManager = haProxyManager;
+        this.config = config;
     }
 
     /**
@@ -59,6 +67,9 @@ public class RollingRestartOrchestrator {
 
                 LOG.infov("Restarting node {0} of broker {1}", i + 1, brokerId);
 
+                haProxyManager.drainNode(broker, i + 1);
+                sleep(config.services().amazonmq().drainTimeoutSeconds() * 1000L);
+
                 lifecycleManager.stopContainer(containerId, STOP_TIMEOUT_SECONDS);
 
                 checkClusterHealth(broker, i);  // best-effort; log is sufficient
@@ -66,6 +77,7 @@ public class RollingRestartOrchestrator {
                 lifecycleManager.startExistingContainer(containerId);
 
                 waitForNodeReady(consoleUrl, NODE_READY_TIMEOUT_SECONDS);
+                haProxyManager.undrainNode(broker, i + 1);
 
                 LOG.infov("Node {0} of broker {1} back online", i + 1, brokerId);
             }
@@ -99,10 +111,14 @@ public class RollingRestartOrchestrator {
 
                 LOG.infov("Upgrading node {0} of broker {1} to {2}", i + 1, brokerId, targetVersion);
 
+                haProxyManager.drainNode(broker, i + 1);
+                sleep(config.services().amazonmq().drainTimeoutSeconds() * 1000L);
+
                 String newContainerId = nodeUpgrader.upgradeNode(i, oldContainerId, targetVersion);
                 broker.getContainerIds().set(i, newContainerId);
 
                 waitForNodeReady(consoleUrl, NODE_READY_TIMEOUT_SECONDS);
+                haProxyManager.undrainNode(broker, i + 1);
 
                 LOG.infov("Node {0} of broker {1} back online at version {2}", i + 1, brokerId, targetVersion);
             }
@@ -121,6 +137,14 @@ public class RollingRestartOrchestrator {
     }
 
     // -- private helpers --
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 
     private void waitForNodeReady(String consoleUrl, int timeoutSeconds) {
         long deadline = System.currentTimeMillis() + (timeoutSeconds * 1000L);
