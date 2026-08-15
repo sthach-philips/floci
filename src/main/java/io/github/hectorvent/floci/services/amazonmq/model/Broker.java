@@ -91,6 +91,8 @@ public class Broker {
     // AWS format: ddd:hh:mm (e.g. sun:02:00). Null when not configured.
     private String maintenanceWindowStartTime;
 
+    private String configurationId;
+
     public Broker() {}
 
     public Broker(String brokerId, String brokerArn, String brokerName,
@@ -181,4 +183,7 @@ public class Broker {
 
     public String getMaintenanceWindowStartTime() { return maintenanceWindowStartTime; }
     public void setMaintenanceWindowStartTime(String maintenanceWindowStartTime) { this.maintenanceWindowStartTime = maintenanceWindowStartTime; }
+
+    public String getConfigurationId() { return configurationId; }
+    public void setConfigurationId(String configurationId) { this.configurationId = configurationId; }
 }

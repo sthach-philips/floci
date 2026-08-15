@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -51,6 +52,7 @@ class AmazonMqCfnProvisionerTest {
         Broker broker = new Broker(brokerId, arn, brokerName, "RABBITMQ",
                 "3.13", deploymentMode, "mq.m5.large");
         broker.setBrokerState(BrokerState.RUNNING);
+        broker.setConfigurationId("c-test-config-id");
         broker.setBrokerInstances(List.of(
                 new BrokerInstance("http://localhost:15672",
                         List.of("amqp://localhost:5672"), "localhost")));
@@ -87,6 +89,7 @@ class AmazonMqCfnProvisionerTest {
         assertNotNull(r.getAttributes().get("AmqpEndpoints"));
         // endpoint list contains the mock amqp endpoint
         assertEquals("amqp://localhost:5672", r.getAttributes().get("AmqpEndpoints"));
+        assertTrue(r.getAttributes().get("ConfigurationId").startsWith("c-"));
 
         ArgumentCaptor<CreateBrokerParams> captor = ArgumentCaptor.forClass(CreateBrokerParams.class);
         verify(amazonMqService).createBroker(captor.capture());

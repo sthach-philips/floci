@@ -46,6 +46,26 @@ class IamActionRegistryMqTest {
         assertEquals("mq:UpdateBroker", registry.resolve("mq", ctx("PUT", "/v1/brokers/broker-id-123")));
     }
 
+    @Test
+    void createUser() {
+        assertEquals("mq:CreateUser", registry.resolve("mq", ctx("POST", "/v1/brokers/broker-id-123/users")));
+    }
+
+    @Test
+    void listUsers() {
+        assertEquals("mq:ListUsers", registry.resolve("mq", ctx("GET", "/v1/brokers/broker-id-123/users")));
+    }
+
+    @Test
+    void describeUser() {
+        assertEquals("mq:DescribeUser", registry.resolve("mq", ctx("GET", "/v1/brokers/broker-id-123/users/admin")));
+    }
+
+    @Test
+    void deleteUser() {
+        assertEquals("mq:DeleteUser", registry.resolve("mq", ctx("DELETE", "/v1/brokers/broker-id-123/users/admin")));
+    }
+
     private static ContainerRequestContext ctx(String method, String path) {
         ContainerRequestContext ctx = Mockito.mock(ContainerRequestContext.class);
         UriInfo uriInfo = Mockito.mock(UriInfo.class);

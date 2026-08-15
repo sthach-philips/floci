@@ -90,9 +90,7 @@ public class AmazonMqCfnProvisioner implements CfnResourceProvisioner {
                 .collect(Collectors.toList());
         r.getAttributes().put("AmqpEndpoints", String.join(",", amqpEndpoints));
 
-        // ConfigurationId is not yet tracked in the Broker model; emit empty to satisfy GetAtt.
-        // ponytail: replace with broker.getConfigurationId() when the field is added
-        r.getAttributes().put("ConfigurationId", "");
+        r.getAttributes().put("ConfigurationId", broker.getConfigurationId());
     }
 
     @Override
