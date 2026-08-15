@@ -89,7 +89,15 @@ public class IamActionRegistry {
         rule("apigateway", "POST",   ".*/restapis/.+",                      "apigateway:POST"),
 
         // ── Kinesis ────────────────────────────────────────────────────────────
-        rule("kinesis", "POST", ".*", "kinesis:*")
+        rule("kinesis", "POST", ".*", "kinesis:*"),
+
+        // ── AmazonMQ ──────────────────────────────────────────────────────────
+        rule("mq", "POST",   "^.*/v1/brokers/[^/]+/reboot$",  "mq:RebootBroker"),
+        rule("mq", "POST",   "^.*/v1/brokers$",               "mq:CreateBroker"),
+        rule("mq", "GET",    "^.*/v1/brokers$",               "mq:ListBrokers"),
+        rule("mq", "GET",    "^.*/v1/brokers/[^/]+$",         "mq:DescribeBroker"),
+        rule("mq", "DELETE", "^.*/v1/brokers/[^/]+$",         "mq:DeleteBroker"),
+        rule("mq", "PUT",    "^.*/v1/brokers/[^/]+$",         "mq:UpdateBroker")
     );
 
     private static ActionRule rule(String service, String method, String path, String action) {
