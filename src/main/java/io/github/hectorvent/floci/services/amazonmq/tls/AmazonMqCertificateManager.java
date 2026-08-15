@@ -113,6 +113,14 @@ public class AmazonMqCertificateManager {
             if (Files.exists(dir)) {
                 Files.deleteIfExists(dir.resolve(CERT_FILE));
                 Files.deleteIfExists(dir.resolve(KEY_FILE));
+                // Delete any stray files so the directory delete doesn't silently no-op.
+                try (var remaining = Files.list(dir)) {
+                    remaining.forEach(f -> {
+                        try { Files.deleteIfExists(f); } catch (IOException ignored) {
+                            LOG.debugv("Could not delete stray file {0}", f);
+                        }
+                    });
+                }
                 Files.deleteIfExists(dir);
                 LOG.debugv("Deleted TLS cert dir for broker {0}", brokerId);
             }

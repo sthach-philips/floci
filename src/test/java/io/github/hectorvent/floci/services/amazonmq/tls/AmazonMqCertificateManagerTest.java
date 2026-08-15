@@ -94,6 +94,19 @@ class AmazonMqCertificateManagerTest {
     }
 
     @Test
+    void cleanupBrokerCertsDeletesDirWithStrayFiles() throws Exception {
+        var manager = buildManager();
+        manager.generateBrokerCertificate(broker("b-stray"));
+
+        Path dir = manager.getCertDir("b-stray");
+        Files.writeString(dir.resolve("stray.txt"), "unexpected");
+
+        manager.cleanupBrokerCerts("b-stray");
+
+        assertFalse(Files.exists(dir), "cert dir must be deleted even with stray files");
+    }
+
+    @Test
     void cleanupBrokerCertsDeletesFiles() throws Exception {
         var manager = buildManager();
         manager.generateBrokerCertificate(broker("b-del"));
