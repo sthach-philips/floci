@@ -40,7 +40,8 @@ public class AmazonMqController {
                 bool(request, "publiclyAccessible"),
                 bool(request, "autoMinorVersionUpgrade"),
                 parseUsers(request.get("users")),
-                tags(request.get("tags")));
+                tags(request.get("tags")),
+                str(request, "maintenanceWindowStartTime"));
         Broker broker = service.createBroker(params);
         return Response.ok(Map.of(
                 "brokerArn", broker.getBrokerArn(),
@@ -92,6 +93,7 @@ public class AmazonMqController {
         body.put("created", b.getCreated());
         body.put("brokerInstances", b.getBrokerInstances());
         body.put("tags", b.getTags());
+        body.put("maintenanceWindowStartTime", b.getMaintenanceWindowStartTime());
         return body;
     }
 
@@ -100,7 +102,8 @@ public class AmazonMqController {
     public Response updateBroker(@PathParam("broker-id") String brokerId,
                                  Map<String, Object> request) {
         String engineVersion = str(request, "engineVersion");
-        Broker broker = service.updateBroker(brokerId, engineVersion);
+        String maintenanceWindowStartTime = str(request, "maintenanceWindowStartTime");
+        Broker broker = service.updateBroker(brokerId, engineVersion, maintenanceWindowStartTime);
         return Response.ok(brokerResponse(broker)).build();
     }
 

@@ -49,7 +49,7 @@ class AmazonMqServiceTest {
     private CreateBrokerParams rabbitParams(String name) {
         return new CreateBrokerParams(name, "RABBITMQ", null, "SINGLE_INSTANCE",
                 "mq.t3.micro", false, false,
-                List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+                List.of(new MqUser("admin", "AdminPass123", true, null)), null, null);
     }
 
     @Test
@@ -75,14 +75,14 @@ class AmazonMqServiceTest {
     @Test
     void createBrokerRejectsNonRabbitEngine() {
         CreateBrokerParams activeMq = new CreateBrokerParams("legacy", "ACTIVEMQ", null,
-                "SINGLE_INSTANCE", "mq.t3.micro", false, false, null, null);
+                "SINGLE_INSTANCE", "mq.t3.micro", false, false, null, null, null);
         assertThrows(AwsException.class, () -> service.createBroker(activeMq));
     }
 
     @Test
     void createBrokerRejectsNonSingleInstanceDeployment() {
         CreateBrokerParams cluster = new CreateBrokerParams("ha", "RABBITMQ", null,
-                "CLUSTER_MULTI_AZ", "mq.t3.micro", false, false, null, null);
+                "CLUSTER_MULTI_AZ", "mq.t3.micro", false, false, null, null, null);
         assertThrows(AwsException.class, () -> service.createBroker(cluster));
     }
 
@@ -129,7 +129,7 @@ class AmazonMqServiceTest {
     @Test
     void createBrokerRequiresExactlyOneUser() {
         CreateBrokerParams noUsers = new CreateBrokerParams("orders", "RABBITMQ", null,
-                "SINGLE_INSTANCE", "mq.t3.micro", false, false, null, null);
+                "SINGLE_INSTANCE", "mq.t3.micro", false, false, null, null, null);
         assertThrows(AwsException.class, () -> service.createBroker(noUsers));
     }
 
@@ -137,7 +137,7 @@ class AmazonMqServiceTest {
     void createBrokerRejectsWeakPassword() {
         CreateBrokerParams weak = new CreateBrokerParams("orders", "RABBITMQ", null,
                 "SINGLE_INSTANCE", "mq.t3.micro", false, false,
-                List.of(new MqUser("admin", "short", true, null)), null);
+                List.of(new MqUser("admin", "short", true, null)), null, null);
         assertThrows(AwsException.class, () -> service.createBroker(weak));
     }
 
@@ -178,7 +178,7 @@ class AmazonMqServiceTest {
     private CreateBrokerParams clusterParams(String name) {
         return new CreateBrokerParams(name, "RABBITMQ", null, "CLUSTER_MULTI_AZ",
                 "mq.m5.large", false, false,
-                List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+                List.of(new MqUser("admin", "AdminPass123", true, null)), null, null);
     }
 
     @Test
@@ -196,7 +196,7 @@ class AmazonMqServiceTest {
     void createClusterBrokerRejectsInvalidEngine() {
         CreateBrokerParams params = new CreateBrokerParams("ha-active", "ACTIVEMQ", null,
                 "CLUSTER_MULTI_AZ", "mq.m5.large", false, false,
-                List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+                List.of(new MqUser("admin", "AdminPass123", true, null)), null, null);
         assertThrows(AwsException.class, () -> service.createBroker(params));
     }
 

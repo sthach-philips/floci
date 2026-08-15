@@ -830,6 +830,17 @@ public interface EmulatorConfig {
         /** Enable AMQPS (port 5671) with auto-generated TLS certs for cluster brokers. */
         @WithDefault("true")
         boolean tlsEnabled();
+
+        /** When false, the maintenance-window scheduler is disabled entirely. */
+        @WithDefault("true")
+        boolean maintenanceEnabled();
+
+        /**
+         * When true, updateBroker with a new engineVersion triggers the upgrade immediately
+         * (no window wait). Useful for tests and local dev.
+         */
+        @WithDefault("false")
+        boolean maintenanceImmediate();
     }
 
     interface KinesisAnalyticsServiceConfig {

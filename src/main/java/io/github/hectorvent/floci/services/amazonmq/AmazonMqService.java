@@ -189,6 +189,9 @@ public class AmazonMqService {
         if (params.tags() != null) {
             broker.setTags(new HashMap<>(params.tags()));
         }
+        if (params.maintenanceWindowStartTime() != null) {
+            broker.setMaintenanceWindowStartTime(params.maintenanceWindowStartTime());
+        }
 
         if (config.services().amazonmq().mock()) {
             // No backing container: come up immediately with synthetic endpoints.
@@ -287,21 +290,32 @@ public class AmazonMqService {
     }
 
     public Broker updateBroker(String brokerId, String engineVersion) {
+        return updateBroker(brokerId, engineVersion, null);
+    }
+
+    public Broker updateBroker(String brokerId, String engineVersion, String maintenanceWindowStartTime) {
         Broker broker = describeBroker(brokerId);
         if (broker.getBrokerState() != BrokerState.RUNNING) {
             throw new AwsException("BadRequestException",
                     "Broker must be RUNNING to update", 400);
         }
+        if (maintenanceWindowStartTime != null) {
+            broker.setMaintenanceWindowStartTime(maintenanceWindowStartTime);
+            putBroker(broker);
+        }
         if (engineVersion != null && !engineVersion.isBlank()
                 && DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
             broker.setPendingEngineVersion(engineVersion);
-            // performUpgrade sets REBOOT_IN_PROGRESS and persists internally;
-            // pass a trivial upgrader that does a same-container restart for now.
-            // ponytail: full image-swap upgrade deferred to follow-up slice
-            backgroundExecutor.submit(() -> restartOrchestrator.performUpgrade(
-                    broker, engineVersion,
-                    (nodeIndex, oldContainerId, targetVersion) -> oldContainerId,
-                    () -> putBroker(broker)));
+            if (config.services().amazonmq().maintenanceImmediate()) {
+                // ponytail: full image-swap upgrade deferred to follow-up slice
+                backgroundExecutor.submit(() -> restartOrchestrator.performUpgrade(
+                        broker, engineVersion,
+                        (nodeIndex, oldContainerId, targetVersion) -> oldContainerId,
+                        () -> putBroker(broker)));
+            } else {
+                // Scheduler picks it up when the maintenance window opens.
+                putBroker(broker);
+            }
         }
         return broker;
     }
@@ -372,6 +386,11 @@ public class AmazonMqService {
             return aware.scanAllAccounts();
         }
         return storage.scan(k -> true);
+    }
+
+    // Package-private: used by MaintenanceWindowScheduler as persist callback.
+    void putBrokerInternal(Broker broker) {
+        putBroker(broker);
     }
 
     private void putBroker(Broker broker) {

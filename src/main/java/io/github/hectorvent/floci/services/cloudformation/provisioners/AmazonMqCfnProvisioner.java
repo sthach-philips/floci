@@ -76,7 +76,7 @@ public class AmazonMqCfnProvisioner implements CfnResourceProvisioner {
 
         CreateBrokerParams params = new CreateBrokerParams(
                 brokerName, engineType, engineVersion, deploymentMode,
-                hostInstanceType, publiclyAccessible, autoMinorVersionUpgrade, users, tags);
+                hostInstanceType, publiclyAccessible, autoMinorVersionUpgrade, users, tags, null);
 
         Broker broker = amazonMqService.createBroker(params);
 

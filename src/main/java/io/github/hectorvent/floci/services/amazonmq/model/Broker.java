@@ -88,6 +88,9 @@ public class Broker {
     @JsonProperty("pendingEngineVersion")
     private String pendingEngineVersion;
 
+    // AWS format: ddd:hh:mm (e.g. sun:02:00). Null when not configured.
+    private String maintenanceWindowStartTime;
+
     public Broker() {}
 
     public Broker(String brokerId, String brokerArn, String brokerName,
@@ -175,4 +178,7 @@ public class Broker {
 
     public String getPendingEngineVersion() { return pendingEngineVersion; }
     public void setPendingEngineVersion(String pendingEngineVersion) { this.pendingEngineVersion = pendingEngineVersion; }
+
+    public String getMaintenanceWindowStartTime() { return maintenanceWindowStartTime; }
+    public void setMaintenanceWindowStartTime(String maintenanceWindowStartTime) { this.maintenanceWindowStartTime = maintenanceWindowStartTime; }
 }
