@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
+import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -114,6 +115,9 @@ public class ContainerLifecycleManager {
         if (spec.entrypoint() != null && !spec.entrypoint().isEmpty()) {
             createCmd.withEntrypoint(spec.entrypoint());
         }
+        if (spec.hostname() != null && !spec.hostname().isBlank()) {
+            createCmd.withHostName(spec.hostname());
+        }
         if (spec.workingDir() != null && !spec.workingDir().isBlank()) {
             createCmd.withWorkingDir(spec.workingDir());
         }
@@ -141,13 +145,22 @@ public class ContainerLifecycleManager {
         dockerClient.startContainerCmd(containerId).exec();
         LOG.infov("Started container {0}", containerId);
 
-        if (spec.networkMode() != null && !spec.networkMode().isBlank() && spec.hasPortBindings()) {
+        boolean shouldConnectToNetwork = spec.networkMode() != null && !spec.networkMode().isBlank()
+                && (spec.hasPortBindings() || (spec.networkAliases() != null && !spec.networkAliases().isEmpty()));
+
+        if (shouldConnectToNetwork) {
             try {
-                dockerClient.connectToNetworkCmd()
+                var connectCmd = dockerClient.connectToNetworkCmd()
                         .withContainerId(containerId)
-                        .withNetworkId(spec.networkMode())
-                        .exec();
-                LOG.debugv("Connected container {0} to network {1}", containerId, spec.networkMode());
+                        .withNetworkId(spec.networkMode());
+                if (spec.networkAliases() != null && !spec.networkAliases().isEmpty()) {
+                    connectCmd.withContainerNetwork(
+                            new ContainerNetwork().withAliases(spec.networkAliases()));
+                }
+                connectCmd.exec();
+                LOG.debugv("Connected container {0} to network {1} (aliases={2})",
+                        containerId, spec.networkMode(),
+                        spec.networkAliases() != null ? spec.networkAliases() : List.of());
             } catch (Exception e) {
                 LOG.warnv("Could not connect container {0} to network {1}: {2}",
                         containerId, spec.networkMode(), e.getMessage());
@@ -570,6 +583,119 @@ public class ContainerLifecycleManager {
         }
     }
 
+    /**
+     * Creates an isolated bridge network. Idempotent -- returns the network ID
+     * whether it was freshly created or already existed.
+     *
+     * @param name the network name
+     * @return the Docker network ID
+     */
+    public String createNetwork(String name) {
+        try {
+            List<Network> networks = dockerClient.listNetworksCmd().withNameFilter(name).exec();
+            for (Network net : networks) {
+                if (name.equals(net.getName())) {
+                    LOG.debugv("Network {0} already exists ({1})", name, net.getId());
+                    return net.getId();
+                }
+            }
+        } catch (Exception e) {
+            LOG.debugv("Error checking for existing network {0}: {1}", name, e.getMessage());
+        }
+        var response = dockerClient.createNetworkCmd()
+                .withName(name)
+                .withDriver("bridge")
+                .withLabels(Map.of("floci", "true"))
+                .exec();
+        LOG.infov("Created network {0} ({1})", name, response.getId());
+        return response.getId();
+    }
+
+    /**
+     * Removes a Docker network by name, ignoring errors if it does not exist.
+     *
+     * @param name the network name to remove
+     */
+    public void removeNetwork(String name) {
+        try {
+            dockerClient.removeNetworkCmd(name).exec();
+            LOG.debugv("Removed network {0}", name);
+        } catch (NotFoundException e) {
+            // Already gone
+        } catch (Exception e) {
+            LOG.warnv("Error removing network {0}: {1}", name, e.getMessage());
+        }
+    }
+
+    /**
+     * Gracefully stops a container without removing it. The container can be
+     * restarted later with {@link #startExistingContainer}.
+     *
+     * @param containerId the container to stop
+     * @param timeoutSeconds seconds to wait after SIGTERM before SIGKILL
+     */
+    public void stopContainer(String containerId, int timeoutSeconds) {
+        try {
+            dockerClient.stopContainerCmd(containerId).withTimeout(timeoutSeconds).exec();
+            LOG.infov("Stopped container {0} (timeout={1}s)", containerId, timeoutSeconds);
+        } catch (NotFoundException e) {
+            LOG.debugv("Container {0} not found (already removed)", containerId);
+        } catch (Exception e) {
+            LOG.warnv("Error stopping container {0}: {1}", containerId, e.getMessage());
+        }
+    }
+
+    /**
+     * Starts an existing stopped container. Use after {@link #stopContainer} to
+     * restart a node during rolling operations.
+     *
+     * @param containerId the container to start
+     */
+    public void startExistingContainer(String containerId) {
+        dockerClient.startContainerCmd(containerId).exec();
+        LOG.infov("Started existing container {0}", containerId);
+    }
+
+    /**
+     * Executes a command inside a running container, waits for completion, and
+     * returns the result. Used for cluster-join operations (e.g. rabbitmqctl).
+     *
+     * @param containerId the running container
+     * @param cmd the command and arguments
+     * @return the execution result (exit code and stdout/stderr)
+     */
+    public ExecResult execInContainer(String containerId, String... cmd) {
+        var execCreate = dockerClient.execCreateCmd(containerId)
+                .withAttachStdout(true)
+                .withAttachStderr(true)
+                .withCmd(cmd)
+                .exec();
+
+        var output = new java.io.ByteArrayOutputStream();
+        try {
+            dockerClient.execStartCmd(execCreate.getId())
+                    .exec(new com.github.dockerjava.api.async.ResultCallback.Adapter<com.github.dockerjava.api.model.Frame>() {
+                        @Override
+                        public void onNext(com.github.dockerjava.api.model.Frame frame) {
+                            try {
+                                output.write(frame.getPayload());
+                            } catch (java.io.IOException ignored) {}
+                        }
+                    })
+                    .awaitCompletion(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Exec interrupted in container " + containerId, e);
+        }
+
+        var inspectExec = dockerClient.inspectExecCmd(execCreate.getId()).exec();
+        int exitCode = inspectExec.getExitCodeLong() != null ? inspectExec.getExitCodeLong().intValue() : -1;
+        String stdout = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+
+        LOG.debugv("Exec in {0}: cmd={1}, exit={2}", containerId, String.join(" ", cmd), exitCode);
+        return new ExecResult(exitCode, stdout);
+    }
+
     private HostConfig buildHostConfig(ContainerSpec spec) {
         HostConfig hostConfig = HostConfig.newHostConfig();
 
@@ -761,6 +887,18 @@ public class ContainerLifecycleManager {
         @Override
         public String toString() {
             return host + ":" + port;
+        }
+    }
+
+    /**
+     * Result of executing a command inside a container.
+     *
+     * @param exitCode the process exit code (0 = success)
+     * @param output combined stdout/stderr output
+     */
+    public record ExecResult(int exitCode, String output) {
+        public boolean success() {
+            return exitCode == 0;
         }
     }
 }

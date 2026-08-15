@@ -126,6 +126,8 @@ public class ContainerBuilder {
         private String user;
         private final List<String> groupAdd = new ArrayList<>();
         private final List<String> dnsServers = new ArrayList<>();
+        private String hostname;
+        private final List<String> networkAliases = new ArrayList<>();
 
         Builder(String image, EmulatorConfig config, DockerHostResolver dockerHostResolver,
                 EmbeddedDnsServer embeddedDnsServer,
@@ -410,6 +412,23 @@ public class ContainerBuilder {
         }
 
         /**
+         * Sets the container hostname (visible inside the container as its hostname).
+         */
+        public Builder withHostname(String hostname) {
+            this.hostname = hostname;
+            return this;
+        }
+
+        /**
+         * Adds DNS aliases for this container on its Docker network.
+         * Aliases are set via {@code connectToNetworkCmd} after start.
+         */
+        public Builder withNetworkAliases(String... aliases) {
+            networkAliases.addAll(List.of(aliases));
+            return this;
+        }
+
+        /**
          * Builds the immutable ContainerSpec.
          */
         public ContainerSpec build() {
@@ -432,7 +451,9 @@ public class ContainerBuilder {
                     List.copyOf(dnsServers),
                     workingDir,
                     user,
-                    List.copyOf(groupAdd)
+                    List.copyOf(groupAdd),
+                    hostname,
+                    List.copyOf(networkAliases)
             );
         }
     }
