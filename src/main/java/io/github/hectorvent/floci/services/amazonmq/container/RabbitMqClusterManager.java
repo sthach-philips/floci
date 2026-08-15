@@ -203,20 +203,6 @@ public class RabbitMqClusterManager {
             }
             exec(containerId, "rabbitmqctl", "start_app");
         }
-        } catch (RuntimeException e) {
-            LOG.warnv("startCluster failed for broker {0}; cleaning up {1} started container(s)",
-                    brokerId, containerIds.size());
-            for (String id : containerIds) {
-                try {
-                    lifecycleManager.stopAndRemove(id, null);
-                } catch (Exception ex) {
-                    LOG.warnv("Cleanup stopAndRemove {0} failed: {1}", id, ex.getMessage());
-                }
-            }
-            lifecycleManager.removeNetwork(networkName);
-            throw e;
-        }
-
         // Apply HA mirroring policy via node 1 management API.
         if (admin != null) {
             boolean applied = applyHaPolicy(node1MgmtUrl, admin.getUsername(), admin.getPassword());
@@ -246,6 +232,19 @@ public class RabbitMqClusterManager {
             String logGroup = "/aws/amazonmq/broker/" + brokerId;
             String logStream = logStreamer.generateLogStreamName(shortId);
             logStreamer.attach(containerId, logGroup, logStream, region, "amazonmq:" + brokerId + ":node" + (i + 1));
+        }
+        } catch (RuntimeException e) {
+            LOG.warnv("startCluster failed for broker {0}; cleaning up {1} started container(s)",
+                    brokerId, containerIds.size());
+            for (String id : containerIds) {
+                try {
+                    lifecycleManager.stopAndRemove(id, null);
+                } catch (Exception ex) {
+                    LOG.warnv("Cleanup stopAndRemove {0} failed: {1}", id, ex.getMessage());
+                }
+            }
+            lifecycleManager.removeNetwork(networkName);
+            throw e;
         }
 
         LOG.infov("RabbitMQ cluster for broker {0} started with {1} nodes", brokerId, NODE_COUNT);
@@ -449,6 +448,10 @@ public class RabbitMqClusterManager {
         ContainerInfo info = lifecycleManager.createAndStart(spec);
         LOG.infov("Upgraded cluster node {0} (broker {1}) to {2}: newContainerId={3}",
                 name, brokerId, targetVersion, info.containerId());
+        List<String> ids = runningContainerIds.get(brokerId);
+        if (ids != null && nodeIndex < ids.size()) {
+            ids.set(nodeIndex, info.containerId());
+        }
         return info.containerId();
     }
 

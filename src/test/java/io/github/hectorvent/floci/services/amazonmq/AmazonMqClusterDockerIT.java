@@ -50,6 +50,17 @@ class AmazonMqClusterDockerIT {
         assumeTrue(isDockerAvailable(), "Docker not available -- skipping Docker integration tests");
     }
 
+    @AfterAll
+    static void cleanup() {
+        if (brokerId != null) {
+            try {
+                given().when().delete("/v1/brokers/{id}", brokerId).then().statusCode(200);
+            } catch (Exception ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
     static boolean isDockerAvailable() {
         try {
             Process p = new ProcessBuilder("docker", "info")

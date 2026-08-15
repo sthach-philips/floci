@@ -102,7 +102,11 @@ public class MaintenanceWindowScheduler {
             CompletableFuture.runAsync(() -> restartOrchestrator.performUpgrade(
                     broker, targetVersion,
                     (idx, cid, ver) -> clusterManager.upgradeNode(broker, idx, cid, ver),
-                    () -> amazonMqService.putBrokerInternal(broker)));
+                    () -> amazonMqService.putBrokerInternal(broker)))
+                    .exceptionally(ex -> {
+                        LOG.warnv("Async upgrade failed for broker {0}: {1}", broker.getBrokerId(), ex.getMessage());
+                        return null;
+                    });
         }
     }
 

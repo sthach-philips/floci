@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -87,6 +89,32 @@ class RabbitMqClusterManagerTest {
         verify(lifecycleManager).removeIfExists("floci-mq-broker-id-1");
         verify(containerBuilder).newContainer("rabbitmq:3.13-management");
         verify(lifecycleManager).createAndStart(any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void upgradeNode_updatesRunningContainerIds_stopAllStopsNewContainer() throws Exception {
+        ContainerInfo newInfo = new ContainerInfo("new-container-id", Map.of());
+        when(lifecycleManager.createAndStart(any())).thenReturn(newInfo);
+
+        Broker broker = new Broker();
+        broker.setBrokerId("broker-id");
+        broker.setErlangCookie("TESTCOOKIE");
+        MqUser admin = new MqUser();
+        admin.setUsername("admin");
+        admin.setPassword("pass123456789");
+        broker.setUsers(List.of(admin));
+
+        // Pre-populate the private map so stopAll can iterate it.
+        Field f = RabbitMqClusterManager.class.getDeclaredField("runningContainerIds");
+        f.setAccessible(true);
+        Map<String, List<String>> map = (Map<String, List<String>>) f.get(manager);
+        map.put("broker-id", new ArrayList<>(List.of("old-container-id", "c2", "c3")));
+
+        manager.upgradeNode(broker, 0, "old-container-id", "3.13");
+        manager.stopAll();
+
+        verify(lifecycleManager).stopAndRemove("new-container-id", null);
     }
 
     @Test
