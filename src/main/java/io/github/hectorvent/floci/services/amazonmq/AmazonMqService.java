@@ -8,7 +8,10 @@ import io.github.hectorvent.floci.core.common.RegionResolver;
 import io.github.hectorvent.floci.core.storage.AccountAwareStorageBackend;
 import io.github.hectorvent.floci.core.storage.StorageBackend;
 import io.github.hectorvent.floci.core.storage.StorageFactory;
+import io.github.hectorvent.floci.services.amazonmq.container.HaProxyManager;
+import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqManager;
+import io.github.hectorvent.floci.services.amazonmq.container.ToxiproxyManager;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerInstance;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
@@ -25,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -36,21 +40,39 @@ public class AmazonMqService {
     private static final String ENGINE_RABBITMQ = "RABBITMQ";
     private static final String DEFAULT_ENGINE_VERSION = "3.13";
     private static final String DEPLOYMENT_SINGLE_INSTANCE = "SINGLE_INSTANCE";
+    private static final String DEPLOYMENT_CLUSTER = "CLUSTER_MULTI_AZ";
 
     private final StorageBackend<String, Broker> storage;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final RabbitMqManager rabbitMqManager;
+    private final RabbitMqClusterManager clusterManager;
+    private final HaProxyManager haProxyManager;
+    private final ToxiproxyManager toxiproxyManager;
+    private final RollingRestartOrchestrator restartOrchestrator;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService backgroundExecutor = Executors.newCachedThreadPool();
 
     @Inject
     public AmazonMqService(StorageFactory storageFactory, EmulatorConfig config,
-                           RegionResolver regionResolver, RabbitMqManager rabbitMqManager) {
+                           RegionResolver regionResolver, RabbitMqManager rabbitMqManager,
+                           RabbitMqClusterManager clusterManager, HaProxyManager haProxyManager,
+                           ToxiproxyManager toxiproxyManager, RollingRestartOrchestrator restartOrchestrator) {
         this.storage = storageFactory.create("amazonmq", "amazonmq-brokers.json",
                 new TypeReference<Map<String, Broker>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.rabbitMqManager = rabbitMqManager;
+        this.clusterManager = clusterManager;
+        this.haProxyManager = haProxyManager;
+        this.toxiproxyManager = toxiproxyManager;
+        this.restartOrchestrator = restartOrchestrator;
+    }
+
+    /** Test-facing constructor -- cluster managers are null and never invoked (mock mode only). */
+    AmazonMqService(StorageFactory storageFactory, EmulatorConfig config,
+                    RegionResolver regionResolver, RabbitMqManager rabbitMqManager) {
+        this(storageFactory, config, regionResolver, rabbitMqManager, null, null, null, null);
     }
 
     @PostConstruct
@@ -62,8 +84,9 @@ public class AmazonMqService {
     public void shutdown() {
         // Container teardown is wired into EmulatorLifecycle.onStop() via
         // RabbitMqManager.stopAll() (ordered with the other container managers);
-        // here we only stop the readiness poller.
+        // here we only stop the readiness poller and background executor.
         poller.shutdown();
+        backgroundExecutor.shutdown();
     }
 
     public Broker createBroker(CreateBrokerParams params) {
@@ -77,9 +100,10 @@ public class AmazonMqService {
         }
         String deploymentMode = params.deploymentMode() == null
                 ? DEPLOYMENT_SINGLE_INSTANCE : params.deploymentMode();
-        if (!DEPLOYMENT_SINGLE_INSTANCE.equals(deploymentMode)) {
+        if (!DEPLOYMENT_SINGLE_INSTANCE.equals(deploymentMode)
+                && !DEPLOYMENT_CLUSTER.equals(deploymentMode)) {
             throw new AwsException("BadRequestException",
-                    "Only SINGLE_INSTANCE DeploymentMode is supported", 400);
+                    "Unsupported DeploymentMode: " + deploymentMode, 400);
         }
         // RabbitMQ brokers require exactly one user at creation; that user becomes the
         // broker's RabbitMQ administrator (seeded into the container). This mirrors AWS,
@@ -123,6 +147,27 @@ public class AmazonMqService {
             // No backing container: come up immediately with synthetic endpoints.
             applyLocalEndpoints(broker);
             broker.setBrokerState(BrokerState.RUNNING);
+        } else if (DEPLOYMENT_CLUSTER.equals(deploymentMode)) {
+            try {
+                // startCluster blocks until node 1 is ready and the cluster is formed;
+                // broker goes straight to RUNNING once startCluster returns.
+                clusterManager.startCluster(broker);
+                haProxyManager.startProxy(broker);
+                toxiproxyManager.startProxy(broker);
+                broker.setBrokerState(BrokerState.RUNNING);
+            } catch (RuntimeException e) {
+                broker.setBrokerState(BrokerState.CREATION_FAILED);
+                storage.put(brokerId, broker);
+                LOG.errorv(e, "Failed to provision cluster broker {0} ({1})", name, brokerId);
+                throw new AwsException("InternalServerErrorException",
+                        "Failed to provision broker " + name, 500);
+            } catch (Exception e) {
+                broker.setBrokerState(BrokerState.CREATION_FAILED);
+                storage.put(brokerId, broker);
+                LOG.errorv(e, "Failed to provision cluster broker {0} ({1})", name, brokerId);
+                throw new AwsException("InternalServerErrorException",
+                        "Failed to provision broker " + name, 500);
+            }
         } else {
             try {
                 // Start the container; the broker stays CREATION_IN_PROGRESS until
@@ -158,8 +203,15 @@ public class AmazonMqService {
         Broker broker = describeBroker(brokerId);
         broker.setBrokerState(BrokerState.DELETION_IN_PROGRESS);
         if (!config.services().amazonmq().mock()) {
-            rabbitMqManager.stopContainer(broker);
-            rabbitMqManager.removeBrokerStorage(broker);
+            if (DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
+                toxiproxyManager.stopProxy(broker);
+                haProxyManager.stopProxy(broker);
+                clusterManager.stopCluster(broker);
+                clusterManager.removeClusterStorage(broker);
+            } else {
+                rabbitMqManager.stopContainer(broker);
+                rabbitMqManager.removeBrokerStorage(broker);
+            }
         }
         storage.delete(brokerId);
         LOG.infov("Deleted Amazon MQ broker {0}", brokerId);
@@ -176,8 +228,31 @@ public class AmazonMqService {
                     "Broker " + brokerId + " cannot be rebooted while in state "
                             + broker.getBrokerState() + "; it must be RUNNING", 400);
         }
-        // RebootBroker is asynchronous and returns the broker to RUNNING. This tier
-        // does not cycle the container, so the broker simply stays RUNNING.
+        if (DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
+            // Rolling restart is async; performRestart sets REBOOT_IN_PROGRESS internally.
+            backgroundExecutor.submit(() -> restartOrchestrator.performRestart(broker, () -> putBroker(broker)));
+        }
+        // SINGLE_INSTANCE: no-op -- broker stays RUNNING (no container cycling).
+        return broker;
+    }
+
+    public Broker updateBroker(String brokerId, String engineVersion) {
+        Broker broker = describeBroker(brokerId);
+        if (broker.getBrokerState() != BrokerState.RUNNING) {
+            throw new AwsException("BadRequestException",
+                    "Broker must be RUNNING to update", 400);
+        }
+        if (engineVersion != null && !engineVersion.isBlank()
+                && DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
+            broker.setPendingEngineVersion(engineVersion);
+            // performUpgrade sets REBOOT_IN_PROGRESS and persists internally;
+            // pass a trivial upgrader that does a same-container restart for now.
+            // ponytail: full image-swap upgrade deferred to follow-up slice
+            backgroundExecutor.submit(() -> restartOrchestrator.performUpgrade(
+                    broker, engineVersion,
+                    (nodeIndex, oldContainerId, targetVersion) -> oldContainerId,
+                    () -> putBroker(broker)));
+        }
         return broker;
     }
 

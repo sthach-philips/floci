@@ -84,6 +84,7 @@ public class AmazonMqController {
         body.put("brokerState", b.getBrokerState());
         body.put("engineType", b.getEngineType());
         body.put("engineVersion", b.getEngineVersion());
+        body.put("pendingEngineVersion", b.getPendingEngineVersion());
         body.put("deploymentMode", b.getDeploymentMode());
         body.put("hostInstanceType", b.getHostInstanceType());
         body.put("publiclyAccessible", b.isPubliclyAccessible());
@@ -92,6 +93,15 @@ public class AmazonMqController {
         body.put("brokerInstances", b.getBrokerInstances());
         body.put("tags", b.getTags());
         return body;
+    }
+
+    @PUT
+    @Path("/v1/brokers/{broker-id}")
+    public Response updateBroker(@PathParam("broker-id") String brokerId,
+                                 Map<String, Object> request) {
+        String engineVersion = str(request, "engineVersion");
+        Broker broker = service.updateBroker(brokerId, engineVersion);
+        return Response.ok(brokerResponse(broker)).build();
     }
 
     @DELETE
