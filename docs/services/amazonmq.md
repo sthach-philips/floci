@@ -7,18 +7,26 @@ Floci emulates Amazon MQ by orchestrating **RabbitMQ** containers. Each broker i
 backed by a real `rabbitmq:3-management` container, so AMQP clients and the RabbitMQ
 management console work against the published endpoints.
 
-Only the **RabbitMQ** engine and the `SINGLE_INSTANCE` deployment mode are supported;
-`CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes.
+Only the **RabbitMQ** engine is supported; `CreateBroker` rejects `ACTIVEMQ`. Both
+`SINGLE_INSTANCE` and `CLUSTER_MULTI_AZ` deployment modes are supported.
+
+## Deployment modes
+
+| Mode | Description |
+|---|---|
+| `SINGLE_INSTANCE` | Single RabbitMQ container. Simple, no HA. |
+| `CLUSTER_MULTI_AZ` | 3-node RabbitMQ cluster fronted by HAProxy (load balancer) and Toxiproxy (fault injection). Supports rolling restarts and rolling engine upgrades. |
 
 ## Supported Actions
 
 | Action | Description |
 |---|---|
-| `CreateBroker` | Provisions a RabbitMQ container and seeds the admin user |
+| `CreateBroker` | Provisions a RabbitMQ container (or 3-node cluster) and seeds the admin user |
 | `DescribeBroker` | Get broker metadata, state, and connection endpoints |
 | `ListBrokers` | List all emulated brokers |
-| `DeleteBroker` | Stops and removes the RabbitMQ container |
-| `RebootBroker` | Reboots the broker |
+| `DeleteBroker` | Stops and removes the broker |
+| `UpdateBroker` | Update engine version or maintenance window configuration |
+| `RebootBroker` | Reboots the broker; on `CLUSTER_MULTI_AZ` performs a rolling restart |
 
 ### User management
 
@@ -36,6 +44,10 @@ container.
 | `FLOCI_SERVICES_AMAZONMQ_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_AMAZONMQ_MOCK` | `false` | `true` = metadata-only CRUD, no Docker containers |
 | `FLOCI_SERVICES_AMAZONMQ_DEFAULT_IMAGE` | `rabbitmq:3-management` | Docker image for RabbitMQ broker containers |
+| `FLOCI_SERVICES_AMAZONMQ_TLS_ENABLED` | `true` | Enable TLS/AMQPS (port 5671) for cluster brokers |
+| `FLOCI_SERVICES_AMAZONMQ_MAINTENANCE_ENABLED` | `true` | Enable maintenance window scheduler |
+| `FLOCI_SERVICES_AMAZONMQ_MAINTENANCE_IMMEDIATE` | `false` | Apply engine upgrades immediately, ignoring the maintenance window |
+| `FLOCI_SERVICES_AMAZONMQ_DRAIN_TIMEOUT_SECONDS` | `10` | Seconds HAProxy waits to drain connections before stopping a node during rolling operations |
 
 ## How it works
 
@@ -54,6 +66,22 @@ authentication, and other Docker settings see [Docker Configuration](../configur
   `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
 - **Readiness**: The broker state transitions to `RUNNING` once the RabbitMQ management
   API answers on its port.
+
+## Cluster behavior (CLUSTER_MULTI_AZ)
+
+- **HAProxy** fronts the 3 nodes and load-balances AMQP (5672) and AMQPS (5671) traffic.
+  Clients connect to the HAProxy endpoint returned by `DescribeBroker`.
+- **Toxiproxy** sits in front of each node for fault injection.
+- **Rolling restart** (`RebootBroker`): nodes are cycled one at a time. HAProxy drains
+  connections off each node (up to `DRAIN_TIMEOUT_SECONDS`) before it is stopped, then
+  waits for the node to rejoin before moving to the next.
+- **Rolling upgrade** (`UpdateBroker` with a new `EngineVersion`): same drain-and-replace
+  loop, pulling the new image per node. Runs during the configured maintenance window
+  unless `MAINTENANCE_IMMEDIATE=true`.
+- **IAM enforcement**: set `FLOCI_SERVICES_AMAZONMQ_IAM_ENABLED=true` to enforce IAM
+  policies on MQ API calls (opt-in, off by default).
+- **CloudWatch metrics**: broker-level metrics (connections, channels, queues) are
+  forwarded to the emulated CloudWatch service when it is enabled.
 
 ## Examples
 
