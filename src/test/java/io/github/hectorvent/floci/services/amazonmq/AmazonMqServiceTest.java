@@ -282,4 +282,14 @@ class AmazonMqServiceTest {
                 .when(failingManager).startContainer(Mockito.any());
         return new AmazonMqService(storageFactory, config, regionResolver, failingManager);
     }
+
+    @Test
+    void deleteBrokerRejectsDuringReboot() {
+        Broker broker = service.createBroker(rabbitParams("rebooting"));
+        broker.setBrokerState(BrokerState.REBOOT_IN_PROGRESS);
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.deleteBroker(broker.getBrokerId()));
+        assertEquals(400, ex.getHttpStatus());
+        assertTrue(ex.getMessage().contains("reboot"));
+    }
 }

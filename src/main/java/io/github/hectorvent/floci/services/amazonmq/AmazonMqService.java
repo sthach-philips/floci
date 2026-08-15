@@ -115,6 +115,9 @@ public class AmazonMqService {
                     // stale container ID is harmless; stopProxy already handles NotFoundException
                 }
                 toxiproxyManager.startProxy(broker);
+                if (config.services().amazonmq().tlsEnabled()) {
+                    addAmqpsEndpoints(broker);
+                }
                 putBroker(broker);
                 LOG.infov("Cluster broker {0} ({1}) re-adopted and proxies recreated",
                         broker.getBrokerName(), brokerId);
@@ -254,6 +257,10 @@ public class AmazonMqService {
 
     public void deleteBroker(String brokerId) {
         Broker broker = describeBroker(brokerId);
+        if (broker.getBrokerState() == BrokerState.REBOOT_IN_PROGRESS) {
+            throw new AwsException("BadRequestException",
+                    "Broker " + brokerId + " cannot be deleted while reboot is in progress", 400);
+        }
         broker.setBrokerState(BrokerState.DELETION_IN_PROGRESS);
         if (!config.services().amazonmq().mock()) {
             if (DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
@@ -394,6 +401,9 @@ public class AmazonMqService {
     }
 
     private void putBroker(Broker broker) {
+        if (broker.getBrokerState() == BrokerState.DELETION_IN_PROGRESS) {
+            return;
+        }
         if (broker.getAccountId() != null && storage instanceof AccountAwareStorageBackend<Broker> aware) {
             aware.putForAccount(broker.getAccountId(), broker.getBrokerId(), broker);
         } else {

@@ -200,7 +200,7 @@ public class RollingRestartOrchestrator {
             }
             LOG.warnv("Cluster health check on container {0} did not succeed within {1}s",
                     containerId, CLUSTER_SETTLE_SECONDS);
-            return false;
+            continue;
         }
         return false;
     }

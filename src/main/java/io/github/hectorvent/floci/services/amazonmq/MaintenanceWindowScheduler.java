@@ -91,6 +91,8 @@ public class MaintenanceWindowScheduler {
             LOG.infov("Maintenance window active for broker {0} ({1}), triggering upgrade to {2}",
                     broker.getBrokerName(), broker.getBrokerId(), targetVersion);
             broker.setBrokerState(BrokerState.REBOOT_IN_PROGRESS);
+            broker.setPendingEngineVersion(null);
+            amazonMqService.putBrokerInternal(broker);
             // ponytail: trivial same-container upgrader; full image-swap is a follow-up slice
             restartOrchestrator.performUpgrade(
                     broker, targetVersion,
