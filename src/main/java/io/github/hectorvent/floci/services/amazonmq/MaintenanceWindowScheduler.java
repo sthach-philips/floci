@@ -1,6 +1,7 @@
 package io.github.hectorvent.floci.services.amazonmq;
 
 import io.github.hectorvent.floci.config.EmulatorConfig;
+import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
 import jakarta.annotation.PostConstruct;
@@ -12,6 +13,7 @@ import org.jboss.logging.Logger;
 import java.time.DayOfWeek;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -33,15 +35,18 @@ public class MaintenanceWindowScheduler {
     private final AmazonMqService amazonMqService;
     private final RollingRestartOrchestrator restartOrchestrator;
     private final EmulatorConfig config;
+    private final RabbitMqClusterManager clusterManager;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     @Inject
     public MaintenanceWindowScheduler(AmazonMqService amazonMqService,
                                       RollingRestartOrchestrator restartOrchestrator,
-                                      EmulatorConfig config) {
+                                      EmulatorConfig config,
+                                      RabbitMqClusterManager clusterManager) {
         this.amazonMqService = amazonMqService;
         this.restartOrchestrator = restartOrchestrator;
         this.config = config;
+        this.clusterManager = clusterManager;
     }
 
     @PostConstruct
@@ -93,11 +98,11 @@ public class MaintenanceWindowScheduler {
             broker.setBrokerState(BrokerState.REBOOT_IN_PROGRESS);
             broker.setPendingEngineVersion(null);
             amazonMqService.putBrokerInternal(broker);
-            // ponytail: trivial same-container upgrader; full image-swap is a follow-up slice
-            restartOrchestrator.performUpgrade(
+            // ponytail: async dispatch so overlapping windows run concurrently on commonPool
+            CompletableFuture.runAsync(() -> restartOrchestrator.performUpgrade(
                     broker, targetVersion,
-                    (nodeIndex, oldContainerId, version) -> oldContainerId,
-                    () -> amazonMqService.putBrokerInternal(broker));
+                    (idx, cid, ver) -> clusterManager.upgradeNode(broker, idx, cid, ver),
+                    () -> amazonMqService.putBrokerInternal(broker)));
         }
     }
 

@@ -1,6 +1,7 @@
 package io.github.hectorvent.floci.services.amazonmq;
 
 import io.github.hectorvent.floci.config.EmulatorConfig;
+import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqClusterManager;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ class MaintenanceWindowSchedulerTest {
     private EmulatorConfig config;
     private EmulatorConfig.ServicesConfig servicesConfig;
     private EmulatorConfig.AmazonMqServiceConfig mqConfig;
+    private RabbitMqClusterManager clusterManager;
     private MaintenanceWindowScheduler scheduler;
 
     @BeforeEach
@@ -31,12 +33,13 @@ class MaintenanceWindowSchedulerTest {
         config = mock(EmulatorConfig.class);
         servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         mqConfig = mock(EmulatorConfig.AmazonMqServiceConfig.class);
+        clusterManager = mock(RabbitMqClusterManager.class);
 
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.amazonmq()).thenReturn(mqConfig);
         when(mqConfig.mock()).thenReturn(false);
 
-        scheduler = new MaintenanceWindowScheduler(amazonMqService, restartOrchestrator, config);
+        scheduler = new MaintenanceWindowScheduler(amazonMqService, restartOrchestrator, config, clusterManager);
     }
 
     private Broker clusterBroker(String window, String pendingVersion) {
@@ -63,7 +66,24 @@ class MaintenanceWindowSchedulerTest {
         // 02:30 Monday is inside the mon:02:00 window (02:00-04:00)
         scheduler.checkWindows(utc(DayOfWeek.MONDAY, 2, 30));
 
-        verify(restartOrchestrator).performUpgrade(eq(broker), eq("3.13"), any(), any());
+        verify(restartOrchestrator, timeout(2000)).performUpgrade(eq(broker), eq("3.13"), any(), any());
+    }
+
+    @Test
+    void twoBrokersInWindowBothUpgradedConcurrently() {
+        Broker broker1 = clusterBroker("mon:02:00", "3.13");
+        Broker broker2 = clusterBroker("mon:02:00", "3.13");
+        when(amazonMqService.listBrokers()).thenReturn(List.of(broker1, broker2));
+
+        scheduler.checkWindows(utc(DayOfWeek.MONDAY, 2, 30));
+
+        // state transitions are synchronous -- assertable immediately
+        assertEquals(BrokerState.REBOOT_IN_PROGRESS, broker1.getBrokerState());
+        assertEquals(BrokerState.REBOOT_IN_PROGRESS, broker2.getBrokerState());
+
+        // performUpgrade is dispatched async on commonPool
+        verify(restartOrchestrator, timeout(2000)).performUpgrade(eq(broker1), eq("3.13"), any(), any());
+        verify(restartOrchestrator, timeout(2000)).performUpgrade(eq(broker2), eq("3.13"), any(), any());
     }
 
     @Test

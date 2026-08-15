@@ -184,6 +184,7 @@ public class AmazonMqService {
                 engineVersion, deploymentMode, params.hostInstanceType());
         broker.setAccountId(accountId);
         broker.setVolumeId(String.format("%06x", new SecureRandom().nextInt(0xFFFFFF)));
+        broker.setConfigurationId("c-" + UUID.randomUUID());
         broker.setPubliclyAccessible(params.publiclyAccessible());
         broker.setAutoMinorVersionUpgrade(params.autoMinorVersionUpgrade());
         if (params.users() != null) {
@@ -314,10 +315,9 @@ public class AmazonMqService {
                 && DEPLOYMENT_CLUSTER.equals(broker.getDeploymentMode())) {
             broker.setPendingEngineVersion(engineVersion);
             if (config.services().amazonmq().maintenanceImmediate()) {
-                // ponytail: full image-swap upgrade deferred to follow-up slice
                 backgroundExecutor.submit(() -> restartOrchestrator.performUpgrade(
                         broker, engineVersion,
-                        (nodeIndex, oldContainerId, targetVersion) -> oldContainerId,
+                        (idx, cid, ver) -> clusterManager.upgradeNode(broker, idx, cid, ver),
                         () -> putBroker(broker)));
             } else {
                 // Scheduler picks it up when the maintenance window opens.

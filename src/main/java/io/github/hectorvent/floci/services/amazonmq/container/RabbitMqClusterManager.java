@@ -105,6 +105,9 @@ public class RabbitMqClusterManager {
         List<String> volumeIds = new ArrayList<>(NODE_COUNT);
         List<ContainerInfo> infos = new ArrayList<>(NODE_COUNT);
 
+        String node1MgmtUrl = null;
+
+        try {
         for (int i = 1; i <= NODE_COUNT; i++) {
             String name = "floci-mq-" + brokerId + "-" + i;
             String hostname = "rabbit-" + brokerId + "-" + i;
@@ -181,7 +184,7 @@ public class RabbitMqClusterManager {
 
         // Wait for node 1 management API before forming the cluster.
         EndpointInfo node1Mgmt = infos.get(0).getEndpoint(MGMT_PORT);
-        String node1MgmtUrl = "http://" + node1Mgmt.host() + ":" + node1Mgmt.port();
+        node1MgmtUrl = "http://" + node1Mgmt.host() + ":" + node1Mgmt.port();
         String node1Hostname = "rabbit-" + brokerId + "-1";
 
         LOG.infov("Waiting for RabbitMQ node 1 management API at {0}", node1MgmtUrl);
@@ -199,6 +202,19 @@ public class RabbitMqClusterManager {
                 LOG.warnv("join_cluster on node {0} exited {1}: {2}", i + 1, join.exitCode(), join.output());
             }
             exec(containerId, "rabbitmqctl", "start_app");
+        }
+        } catch (RuntimeException e) {
+            LOG.warnv("startCluster failed for broker {0}; cleaning up {1} started container(s)",
+                    brokerId, containerIds.size());
+            for (String id : containerIds) {
+                try {
+                    lifecycleManager.stopAndRemove(id, null);
+                } catch (Exception ex) {
+                    LOG.warnv("Cleanup stopAndRemove {0} failed: {1}", id, ex.getMessage());
+                }
+            }
+            lifecycleManager.removeNetwork(networkName);
+            throw e;
         }
 
         // Apply HA mirroring policy via node 1 management API.
@@ -364,6 +380,76 @@ public class RabbitMqClusterManager {
             }
         }
         return true;
+    }
+
+    /**
+     * Stops the old container for the given node, starts a new one with the target
+     * version image (reusing the existing data volume), and returns the new container ID.
+     * nodeIndex is 0-based; container names are 1-based.
+     */
+    public String upgradeNode(Broker broker, int nodeIndex, String oldContainerId, String targetVersion) {
+        String brokerId = broker.getBrokerId();
+        int nodeNum = nodeIndex + 1;
+        String name = "floci-mq-" + brokerId + "-" + nodeNum;
+        String hostname = "rabbit-" + brokerId + "-" + nodeNum;
+        String networkName = "floci-mq-" + brokerId;
+        String image = resolveImage(targetVersion);
+
+        lifecycleManager.stopAndRemove(oldContainerId, null);
+        lifecycleManager.removeIfExists(name);
+
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
+                .withName(name)
+                .withHostname(hostname)
+                .withNetworkAliases(hostname)
+                .withNetworkMode(networkName)
+                .withEnv("RABBITMQ_ERLANG_COOKIE", broker.getErlangCookie())
+                .withLogRotation();
+
+        MqUser admin = broker.getUsers().isEmpty() ? null : broker.getUsers().get(0);
+        if (admin != null) {
+            specBuilder.withEnv("RABBITMQ_DEFAULT_USER", admin.getUsername());
+            specBuilder.withEnv("RABBITMQ_DEFAULT_PASS", admin.getPassword());
+        }
+
+        boolean tlsEnabled = config.services().amazonmq().tlsEnabled();
+        if (tlsEnabled) {
+            String certHostDir = certManager.getCertDir(brokerId).toAbsolutePath().toString();
+            specBuilder
+                    .withBind(certHostDir, SSL_CONTAINER_DIR)
+                    .withEnv("RABBITMQ_SSL_CERTFILE", SSL_CONTAINER_DIR + "/cert.pem")
+                    .withEnv("RABBITMQ_SSL_KEYFILE", SSL_CONTAINER_DIR + "/key.pem")
+                    .withEnv("RABBITMQ_SSL_CACERTFILE", SSL_CONTAINER_DIR + "/cert.pem");
+        }
+
+        if (!containerDetector.isRunningInContainer()) {
+            specBuilder.withDynamicPort(AMQP_PORT).withDynamicPort(MGMT_PORT);
+            if (tlsEnabled) {
+                specBuilder.withDynamicPort(AMQPS_PORT);
+            }
+        } else {
+            specBuilder.withExposedPort(AMQP_PORT).withExposedPort(MGMT_PORT);
+            if (tlsEnabled) {
+                specBuilder.withExposedPort(AMQPS_PORT);
+            }
+        }
+
+        String volumeFallback = brokerId + "-" + nodeNum;
+        if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+            String volumeName = ContainerStorageHelper.resourceName(config, "amazonmq", null, volumeFallback);
+            lifecycleManager.ensureVolume(volumeName);
+            specBuilder.withNamedVolume(volumeName, "/var/lib/rabbitmq");
+        } else {
+            String hostDataPath = ContainerStorageHelper.hostResourcePath(config, "amazonmq", volumeFallback)
+                    .toAbsolutePath().toString();
+            specBuilder.withBind(hostDataPath, "/var/lib/rabbitmq");
+        }
+
+        ContainerSpec spec = specBuilder.build();
+        ContainerInfo info = lifecycleManager.createAndStart(spec);
+        LOG.infov("Upgraded cluster node {0} (broker {1}) to {2}: newContainerId={3}",
+                name, brokerId, targetVersion, info.containerId());
+        return info.containerId();
     }
 
     String resolveImage(String engineVersion) {
