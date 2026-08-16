@@ -106,4 +106,36 @@ class AmazonMqCfnProvisionerTest {
         provisioner.delete("AWS::AmazonMQ::Broker", "b-xyz999", "us-east-1");
         verify(amazonMqService).deleteBroker("b-xyz999");
     }
+
+    @Test
+    void provisionCluster_amqpEndpointsIncludesAllNodes() {
+        String brokerId = "b-cluster123";
+        String brokerArn = "arn:aws:mq:us-east-1:000000000000:broker:my-cluster:" + brokerId;
+
+        Broker broker = new Broker(brokerId, brokerArn, "my-cluster", "RABBITMQ",
+                "3.13", "CLUSTER_MULTI_AZ", "mq.m5.large");
+        broker.setBrokerState(BrokerState.RUNNING);
+        broker.setConfigurationId("c-cluster-config");
+        broker.setBrokerInstances(List.of(
+                new BrokerInstance("http://node1:15672", List.of("amqp://node1:5672"), "node1"),
+                new BrokerInstance("http://node2:15672", List.of("amqp://node2:5672"), "node2"),
+                new BrokerInstance("http://node3:15672", List.of("amqp://node3:5672"), "node3")));
+        when(amazonMqService.createBroker(any(CreateBrokerParams.class))).thenReturn(broker);
+
+        ObjectNode props = mapper.createObjectNode()
+                .put("BrokerName", "my-cluster")
+                .put("EngineType", "RABBITMQ")
+                .put("EngineVersion", "3.13")
+                .put("DeploymentMode", "CLUSTER_MULTI_AZ")
+                .put("HostInstanceType", "mq.m5.large")
+                .put("PubliclyAccessible", "false");
+        props.set("Users", mapper.createArrayNode()
+                .add(mapper.createObjectNode().put("Username", "admin").put("Password", "pass")));
+
+        StackResource r = resource("MyCluster");
+        provisioner.provision(r, props, ctx());
+
+        assertEquals("amqp://node1:5672,amqp://node2:5672,amqp://node3:5672",
+                r.getAttributes().get("AmqpEndpoints"));
+    }
 }

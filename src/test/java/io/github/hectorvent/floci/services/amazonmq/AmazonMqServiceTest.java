@@ -3,6 +3,7 @@ package io.github.hectorvent.floci.services.amazonmq;
 import io.github.hectorvent.floci.config.EmulatorConfig;
 import io.github.hectorvent.floci.core.common.AwsException;
 import io.github.hectorvent.floci.core.common.RegionResolver;
+import io.github.hectorvent.floci.core.common.docker.ContainerLifecycleManager;
 import io.github.hectorvent.floci.core.storage.InMemoryStorage;
 import io.github.hectorvent.floci.core.storage.AccountAwareStorageBackend;
 import io.github.hectorvent.floci.core.storage.StorageFactory;
@@ -12,6 +13,7 @@ import io.github.hectorvent.floci.services.amazonmq.container.RabbitMqManager;
 import io.github.hectorvent.floci.services.amazonmq.container.ToxiproxyManager;
 import io.github.hectorvent.floci.services.amazonmq.RollingRestartOrchestrator;
 import io.github.hectorvent.floci.services.amazonmq.model.Broker;
+import io.github.hectorvent.floci.services.amazonmq.model.BrokerInstance;
 import io.github.hectorvent.floci.services.amazonmq.model.BrokerState;
 import io.github.hectorvent.floci.services.amazonmq.model.MqUser;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,11 +23,17 @@ import org.mockito.Mockito;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AmazonMqServiceTest {
 
     private AmazonMqService service;
+
+    // Set by realModeServiceWithClusterManager(); used to reconfigure mocks per-test.
+    private RabbitMqClusterManager clusterManagerMock;
+    private ToxiproxyManager toxiproxyManagerMock;
 
     @BeforeEach
     void setUp() {
@@ -291,5 +299,120 @@ class AmazonMqServiceTest {
                 () -> service.deleteBroker(broker.getBrokerId()));
         assertEquals(400, ex.getHttpStatus());
         assertTrue(ex.getMessage().contains("reboot"));
+    }
+
+    // ---------------------------------------------------------------------------
+    // adoptClusterBrokers / addAmqpsEndpoints
+    // ---------------------------------------------------------------------------
+
+    private AmazonMqService realModeServiceWithClusterManager() throws java.io.IOException {
+        return realModeServiceWithClusterManager(false);
+    }
+
+    private AmazonMqService realModeServiceWithClusterManager(boolean tlsEnabled) throws java.io.IOException {
+        StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
+        when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(AccountAwareStorageBackend.inMemory("000000000000"));
+
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        var servicesConfig = Mockito.mock(EmulatorConfig.ServicesConfig.class);
+        var mqConfig = Mockito.mock(EmulatorConfig.AmazonMqServiceConfig.class);
+        when(config.services()).thenReturn(servicesConfig);
+        when(servicesConfig.amazonmq()).thenReturn(mqConfig);
+        when(mqConfig.mock()).thenReturn(false);
+        when(mqConfig.tlsEnabled()).thenReturn(tlsEnabled);
+        when(config.defaultRegion()).thenReturn("us-east-1");
+
+        RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
+        RabbitMqManager rabbitMqManager = Mockito.mock(RabbitMqManager.class);
+        clusterManagerMock = Mockito.mock(RabbitMqClusterManager.class);
+        HaProxyManager haProxyManager = Mockito.mock(HaProxyManager.class);
+        toxiproxyManagerMock = Mockito.mock(ToxiproxyManager.class);
+        RollingRestartOrchestrator restartOrchestrator = Mockito.mock(RollingRestartOrchestrator.class);
+
+        var endpoint = new ContainerLifecycleManager.EndpointInfo("localhost", 5672);
+        Mockito.doReturn(endpoint).when(haProxyManager).startProxy(Mockito.any());
+        when(toxiproxyManagerMock.startProxy(Mockito.any())).thenReturn(endpoint);
+        when(clusterManagerMock.adoptCluster(Mockito.any())).thenReturn(true);
+        when(toxiproxyManagerMock.getAmqpsEndpoint(Mockito.any()))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("localhost", 5671));
+
+        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager,
+                clusterManagerMock, haProxyManager, toxiproxyManagerMock, restartOrchestrator);
+    }
+
+    @Test
+    void adoptClusterBrokers_successfulAdoption_brokerStaysRunning() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager();
+        Broker broker = svc.createBroker(clusterParams("adopt-ok"));
+        assertEquals(BrokerState.RUNNING, broker.getBrokerState());
+
+        svc.init();
+
+        assertEquals(BrokerState.RUNNING, svc.describeBroker(broker.getBrokerId()).getBrokerState());
+    }
+
+    @Test
+    void adoptClusterBrokers_adoptFails_marksCriticalActionRequired() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager();
+        Broker broker = svc.createBroker(clusterParams("adopt-fail"));
+
+        // Reconfigure the mock so adoption fails when init() runs.
+        when(clusterManagerMock.adoptCluster(Mockito.any())).thenReturn(false);
+        svc.init();
+
+        assertEquals(BrokerState.CRITICAL_ACTION_REQUIRED,
+                svc.describeBroker(broker.getBrokerId()).getBrokerState());
+    }
+
+    @Test
+    void adoptClusterBrokers_skipsNonClusterBrokers() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager();
+        // Single-instance broker -- adoption loop must skip it entirely.
+        svc.createBroker(rabbitParams("single-skip"));
+
+        svc.init();
+
+        verify(clusterManagerMock, never()).adoptCluster(Mockito.any());
+    }
+
+    @Test
+    void adoptClusterBrokers_skipsDeletionInProgress() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager();
+        Broker broker = svc.createBroker(clusterParams("del-in-progress"));
+        // Simulate the broker being mid-delete before the emulator restarted.
+        broker.setBrokerState(BrokerState.DELETION_IN_PROGRESS);
+
+        svc.init();
+
+        verify(clusterManagerMock, never()).adoptCluster(Mockito.any());
+    }
+
+    @Test
+    void createClusterBrokerWithTls_addsAmqpsEndpoints() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager(true);
+        // Populate broker instances during startCluster so addAmqpsEndpoints has instances to update.
+        Mockito.doAnswer(inv -> {
+            Broker b = inv.getArgument(0);
+            b.setBrokerInstances(List.of(new BrokerInstance("", List.of("amqp://localhost:5672"), "localhost")));
+            return null;
+        }).when(clusterManagerMock).startCluster(Mockito.any());
+
+        Broker broker = svc.createBroker(clusterParams("tls-broker"));
+
+        boolean hasAmqps = broker.getBrokerInstances().stream()
+                .flatMap(i -> i.getEndpoints().stream())
+                .anyMatch(e -> e.startsWith("amqps://"));
+        assertTrue(hasAmqps);
+    }
+
+    @Test
+    void addAmqpsEndpoints_resilientToToxiproxyFailure() throws Exception {
+        AmazonMqService svc = realModeServiceWithClusterManager(true);
+        Mockito.doThrow(new RuntimeException("toxiproxy unavailable"))
+                .when(toxiproxyManagerMock).getAmqpsEndpoint(Mockito.any());
+
+        // addAmqpsEndpoints swallows the exception; createBroker must not throw.
+        assertDoesNotThrow(() -> svc.createBroker(clusterParams("resilient")));
     }
 }
